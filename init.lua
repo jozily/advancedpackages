@@ -4530,24 +4530,21 @@ end
 -- 二·五、比赛规则：击穿全部备选才获胜
 ----------------------------------------------------------------------
 -- 一组 = 一对主副将（两张）。全部击穿记五分，中间每击穿一组记一分
--- 计分统一按「每击杀一个单位 +1 分、开局 0 分」：
--- 双将一个单位=一组两张，单将一个单位=一张将。start 为该方开局备选张数。
--- 空池：双将 4 组全歼后记 5 分（原规则的全歼加分），单将 6 将全清记 6 分。
+-- 计分：单双将同一口径，按「击穿的单位数」算，开局 0 分、每击穿 1 单位 +2 分。
+-- 双将 1 单位 = 一组两张，单将 1 单位 = 一张将。start 为该方开局池张数，
+-- 由计分牌在客户端首帧记下（单将可能弃到 4 张，也可能 6 张全留，故基准自适应）。
+-- 全歼记「开局单位数 × 2」分（弃到 4 单位即 8 分）。
 local function poolScore(pool, single, start)
   if type(pool) ~= "table" then return 0 end
-  local base = type(start) == "number" and start or (single and 6 or 8)
-  local left = #pool
-  if single then
-    if left <= 0 then return 6 end
-    return math.max(0, base - left)
-  end
-  local groups = math.floor(left / 2)
-  if groups <= 0 then return 5 end
-  return math.max(0, math.floor((base - left) / 2))
+  local unit = single and 1 or 2
+  local base = math.floor((type(start) == "number" and start or (single and 6 or 8)) / unit)
+  local left = math.floor(#pool / unit)
+  if left <= 0 then return base * 2 end
+  return math.max(0, (base - left) * 2)
 end
 
--- 计分牌在客户端渲染，记第一次见到的双方池大小作为单将计分基准。
--- 换局时会重新走 patchMarks 装配，这里只在本局生命周期内有效。
+-- 计分牌在客户端渲染，首帧记下双方开局池张数作基准。
+-- 池只递减；当前比缓存大即为新局首帧，据此刷新。
 local scoreStart = { nil, nil }
 
 -- 备选池取数：比赛规则用公开池，其余用 private 池
@@ -6035,12 +6032,11 @@ local function patchMarks()
     rawset(score, "__hx_score_patched", true)
     local origShow = score.how_to_show
     score.how_to_show = function(name, value)
-      -- 计分牌在客户端渲染，只能读客户端设置；开局池大小用本地缓存。
-      -- 比赛模式开/关都走同一套「每击杀单位 +1 分」，不再按 SETTING_FULLWIN 分流：
-      -- 原官方 8-池 / 4-池 在单将下开局就是负分，双将每死一组跳 2 分。
+      -- 计分牌在客户端渲染，只能读客户端设置。单双将按同一口径算：
+      -- 1 单位 = 双将一组两张 / 单将一张，开局 0 分、每击穿 1 单位 +2。
+      -- 比赛模式开/关都走这套，不再按 SETTING_FULLWIN 分流。
       if type(value) == "table" and type(value[1]) == "table" and type(value[2]) == "table" then
         local single = clientSetting("enableDeputy") ~= true
-        -- 池只递减；当前比缓存大即为新局首帧，据此刷新开局基准
         if not scoreStart[1] or #value[1] >= scoreStart[1] then scoreStart[1] = #value[1] end
         if not scoreStart[2] or #value[2] >= scoreStart[2] then scoreStart[2] = #value[2] end
         return ("冷方得分: %d  暖方得分: %d"):format(
@@ -6113,8 +6109,7 @@ local function patchServerBanner()
     if not target then return origSet(self, name, value) end
 
     local list = type(value) == "table" and value or {}
-    -- 单将一张一将，裁掉落单张会少一个将；只有双将才按奇偶裁成组
-    if rawSetting(self, "enableDeputy") == true and #list % 2 == 1 then
+    if #list % 2 == 1 then
       hxlog("pool odd, trim: " .. #list .. " -> " .. (#list - 1))
       list = table.slice(list, 1, #list - 1)
     end
@@ -6152,9 +6147,6 @@ local function patchBanners()
   RoomBase.setBanner = function(self, name, value)
     local function trimOdd(list)
       if type(list) ~= "table" or #list % 2 == 0 then return list end
-      -- 单将模式每个将都是独立一张，按双将"两张一组"裁掉落单张会让
-      -- 每死一将池掉 2、分数跳变，故单将不裁。
-      if rawSetting(self, "enableDeputy") ~= true then return list end
       hxlog("pool odd, trim: " .. #list .. " -> " .. (#list - 1))
       return table.slice(list, 1, #list - 1)
     end
