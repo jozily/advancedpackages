@@ -8049,6 +8049,30 @@ return false
 end)
 
 
+-- BP竞技翻译：无条件注册，不依赖下方 require 链。
+-- 客户端若在 BP 模式/规则加载链中任一 require 失败（例如血战包被禁用、
+-- 或规则技能依赖的服务端全局不可用），下方 pcall 会中断，mode 文件末尾的
+-- 翻译表随之丢失，建房列表与设置面板就会显示 bp_competition_xxx 原始 key。
+-- 这里在 pcall 之外先注册一份，重复注册为覆盖，无副作用。
+pcall(Fk.loadTranslationTable, Fk, {
+  ["bp__competition_mode"] = "BP竞技",
+  [":bp__competition_mode"] = "公共池禁用与选将模式：全员共享将池，先后手随机，后手先禁、先手先选，主帅按座次分配首发。2v2/3v3/4v4。",
+  ["bp_competition_base"] = "基础设置（出牌时长在建房面板调整）",
+  ["bp_competition_match"] = "对局设置（沿用血战）",
+  ["ol_bp_select"] = "公共池禁用与选将",
+  ["ol__bp_pick"] = "公共池禁用与选将",
+  ["ol_bp_ban_turn"] = "%1 禁用武将",
+  ["ol_bp_pick_turn"] = "%1 选择武将",
+  ["ol_bp_done"] = "选将完成",
+  ["ol_bp_banned"] = "已禁用",
+  ["ol_bp_warm_picked"] = "暖方已选",
+  ["ol_bp_cool_picked"] = "冷方已选",
+  ["cool_side"] = "冷色方",
+  ["warm_side"] = "暖色方",
+  ["ol_bp_assign_tip"] = "请按己方座次顺序，为每名队员依次选择首发武将",
+  ["ol_bp_assign_wait"] = "待分配",
+})
+
 -- ============================================================
 -- BP竞技模式（独立注册，降级容错；失败不影响其他模块）
 -- 依赖文件均为独立 .lua，走引擎 require（与血战 addGameMode 同构）。

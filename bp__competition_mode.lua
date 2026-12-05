@@ -306,7 +306,12 @@ local bp_mode = fk.CreateGameMode {
   surrender_func = BloodMode.surrenderFunc,
   friend_enemy_judge = BloodMode.friendEnemyJudge,
   winner_getter = BloodMode.getWinner,
-  build_draw_pile = BloodMode.buildDrawPile,
+  -- BP竞技使用全部启用牌堆，不继承血战的 3v3competition 过滤。
+  -- 血战 buildDrawPile 在 3v3competition=true 且未启用血战专用牌包时会把牌堆清空；
+  -- 本模式面板没有该开关，房间若残留该设置即导致开局无牌可摸。
+  build_draw_pile = function(self)
+    return GameMode.buildDrawPile(self)
+  end,
   get_adjusted = BloodMode.getAdjustedProperty,
 }
 
