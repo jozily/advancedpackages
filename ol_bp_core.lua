@@ -85,6 +85,32 @@ function M.pickSteps(playerNum, firstSide)
   return steps
 end
 
+-- 把逐次操作分配给具体玩家（按座次轮流），返回 { {pid, side, seat}, ... }。
+-- sideSteps 是阵营序列（cool/warm 交替的蛇形），players 是 room.players。
+-- 每次轮到某阵营，取该阵营按座次排序后的下一位玩家，实现"逐个玩家轮流"，
+-- 而不是一方由一名代表连续操作。返回项携带 pid，供服务端 turnId 精确校验。
+function M.playerTurns(sideSteps, players, firstSide)
+  local bySide = { cool = {}, warm = {} }
+  for _, p in ipairs(players) do
+    local side = p.role and p.role:startsWith("cool") and "cool" or "warm"
+    table.insert(bySide[side], p)
+  end
+  for _, list in pairs(bySide) do
+    table.sort(list, function(a, b) return (a.seat or 0) < (b.seat or 0) end)
+  end
+  local cursor = { cool = 1, warm = 1 }
+  local turns = {}
+  for _, side in ipairs(sideSteps) do
+    local list = bySide[side]
+    if #list > 0 then
+      local p = list[cursor[side]]
+      table.insert(turns, { pid = p.id, side = side, seat = p.seat or 0 })
+      cursor[side] = cursor[side] % #list + 1
+    end
+  end
+  return turns
+end
+
 -- 校验：Ban 总数 / Pick 每方数量 / 各段合计
 function M.verify(playerNum, secondSide)
   local cfg = M.CONFIG[playerNum]

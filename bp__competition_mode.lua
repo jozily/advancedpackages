@@ -159,6 +159,12 @@ local bp_getLogic = function()
     local secondSide = BP.other(firstSide)
     local banSteps = BP.banSteps(n, secondSide)
     local pickSteps = BP.pickSteps(n, firstSide)
+    -- 逐玩家轮流：把阵营序列分配给具体玩家（按座次轮转），每步精确到一个 pid。
+    local banTurns = BP.playerTurns(banSteps, room.players, firstSide)
+    local pickTurns = BP.playerTurns(pickSteps, room.players, firstSide)
+    local turns = {}
+    for _, t in ipairs(banTurns) do t.phase = "ban"; table.insert(turns, t) end
+    for _, t in ipairs(pickTurns) do t.phase = "pick"; table.insert(turns, t) end
 
     -- 3) 共享 state 存入 tag
     local state = {
@@ -166,7 +172,13 @@ local bp_getLogic = function()
       pool = pool,
       banSteps = banSteps,
       pickSteps = pickSteps,
+      turns = turns,
       step = 1,
+      -- 初始 turnId 指向第一位操作玩家，否则客户端 loadData 时 myTurn=false 第一步选不了
+      turnId = turns[1] and turns[1].pid or -1,
+      turnSide = turns[1] and turns[1].side or "",
+      turnSeat = turns[1] and turns[1].seat or 0,
+      timeout = math.max(10, math.min(tonumber(room:getSettings("generalTimeout")) or tonumber(room.timeout) or 20, 60)),
       banned = {},
       picked = { warm = {}, cool = {} },
       firstSide = firstSide,
@@ -202,33 +214,29 @@ local bp_getLogic = function()
     end
     local dataTable = {}
     for _, pp in ipairs(room.players) do
-      dataTable[pp.id] = { state = state, mode = "bp", turnId = firstTurnId }
+      -- selfId 由服务端下发（客户端 Self.id 在弹窗上下文不可靠），逐玩家判断 myTurn
+      dataTable[pp.id] = { state = state, mode = "bp", turnId = firstTurnId, selfId = pp.id }
     end
     room:askToMiniGame(room.players, {
       skill_name = "ol_bp_select",
       game_type = "ol__bp_pick",
       data_table = dataTable,
-      timeout = room:getSettings("generalTimeout") or room.timeout,
+      -- 整体兜底超时给足（每步客户端独立倒计时，正常不会整体超时）
+      timeout = (#turns * state.timeout) + 60,
     })
 
-    -- 5) 超时兜底：未走完的步骤随机补齐
+    -- 5) miniGame 返回后读取最新 state。逐步推进已由 miniGame 内部完成：
+    --    每步由轮到的玩家确认/单步超时各走一步，不再在此一次性补齐全部。
+    --    仅当还剩步骤（极端：全员掉线导致整体超时）才随机补齐，保证流程收尾。
     state = room:getTag("ol_bp_state") or state
-    local function currentSide()
-      if state.step <= #state.banSteps then
-        return state.banSteps[state.step]
-      elseif state.step <= #state.banSteps + #state.pickSteps then
-        return state.pickSteps[state.step - #state.banSteps]
-      end
-      return nil
-    end
-    while currentSide() do
+    while state.turns and state.step <= #state.turns do
       if #state.pool == 0 then break end
-      local side = currentSide()
+      local turn = state.turns[state.step]
       local g = table.remove(state.pool, room:random(#state.pool))
-      if state.step <= #state.banSteps then
+      if turn.phase == "ban" then
         table.insert(state.banned, g)
       else
-        table.insert(state.picked[side], g)
+        table.insert(state.picked[turn.side], g)
       end
       state.step = state.step + 1
     end

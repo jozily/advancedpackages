@@ -1,41 +1,24 @@
--- 公共池 BP 的 miniGame 注册（服务端交互协议）
--- 客户端通过 PushRequest("updatemini,act,<doing>,<general>") 提交操作
---   doing = "ban" | "pick"
--- 服务端校验：是否轮到该玩家所在方、该将是否仍在池中、阶段是否正确
--- 每次操作后把 state 广播给所有玩家（UpdateMiniGame "sync,<json>"）
--- 全部步骤完成后广播空串，客户端 replyToServer 收尾
+-- 公共池 BP 的 miniGame 协议（逐玩家轮流版）
+-- 服务端按 state.turns[state.step] 指定唯一操作玩家（pid），一次只走一步。
+-- 客户端两段式：点卡片本地选中 -> 点"确认"提交 ban/pick -> 服务端校验并推进一步。
+-- "取消"只在客户端清空选中，不发请求。每步独立超时：客户端倒计时到 0 发
+-- "updatemini,timeout,<pid>"，服务端为该玩家随机选一个并推进一步；绝不一次补齐全部。
+-- 广播统一用官方 table 协议 {"state", data} / {"finished"}。
 
-local BP = require "packages.advancedpackages.ol_bp_core"
-local json = require "json"
-
--- 当前该哪一方操作（1-based step），返回 side, phase
-local function currentSide(state)
-  if state.step <= #state.banSteps then
-    return state.banSteps[state.step], "ban"
-  elseif state.step <= #state.banSteps + #state.pickSteps then
-    return state.pickSteps[state.step - #state.banSteps], "pick"
-  end
-  return nil, nil
-end
-
--- 当前操作方里在线的一名玩家的 id（作为 turnId，供客户端判断"轮到我"）
-local function currentTurnId(room, state)
-  local side, phase = currentSide(state)
-  if not side then return -1 end
-  for _, p in ipairs(room.players) do
-    if (p.role:startsWith(side)) and p.id > 0 then return p.id end
-  end
-  return -1
+local function currentTurn(state)
+  return state.turns and state.turns[state.step]
 end
 
 local function broadcast(room, state)
-  -- 与官方 2v2_bp 一致：doNotify 传 table {"state", data}，客户端 QML 以 data[0] 判别
+  local turn = currentTurn(state)
   local data = { "state", {
     phase = state.phase,
     pool = state.pool,
     banSteps = state.banSteps,
     pickSteps = state.pickSteps,
+    turns = state.turns,
     step = state.step,
+    totalSteps = state.turns and #state.turns or 0,
     banned = state.banned,
     picked = state.picked,
     firstSide = state.firstSide,
@@ -44,12 +27,14 @@ local function broadcast(room, state)
     poolSize = state.poolSize,
     pickNum = state.pickNum,
     configName = state.configName,
-    turnId = currentTurnId(room, state),
+    -- turnId 精确到玩家；客户端只有该玩家（或其控制者）能操作
+    turnId = turn and turn.pid or -1,
+    turnSide = turn and turn.side or "",
+    turnSeat = turn and turn.seat or 0,
     message = state.message or "",
     messageTo = state.messageTo or 0,
-    players = table.map(state.players or {}, function(p)
-      return { id = p.id, role = p.role, screenName = p.screenName }
-    end),
+    timeout = state.timeout or 20,
+    players = state.players or {},
   } }
   for _, p in ipairs(room.players) do
     p:doNotify("UpdateMiniGame", data)
@@ -61,56 +46,74 @@ local function finish(room, state)
   room:doBroadcastNotify("UpdateMiniGame", { "finished" })
 end
 
+-- 执行一步（ban 或 pick），推进一步；nextStep 决定继续广播还是结束
+local function doStep(room, state, general)
+  local turn = currentTurn(state)
+  if not turn or type(general) ~= "string" then return false end
+  if not table.contains(state.pool, general) then return false end
+
+  table.removeOne(state.pool, general)
+  if turn.phase == "ban" then
+    table.insert(state.banned, general)
+  else
+    table.insert(state.picked[turn.side], general)
+  end
+  state.step = state.step + 1
+  state.message = ""
+  state.messageTo = 0
+  room:setTag("ol_bp_state", state)
+
+  if currentTurn(state) then
+    broadcast(room, state)   -- 逐个玩家轮流：一步一人，广播后由下一位操作
+  else
+    finish(room, state)
+  end
+  return true
+end
+
 Fk:addMiniGame {
   name = "ol__bp_pick",
   qml_path = "packages/advancedpackages/qml/ol__bp_pick",
-  -- 超时兜底：返回完整步骤数占位；真正补齐在 chooseGenerals 读 tag 后做
-  default_choice = function(player, data)
-    return "__ol_bp_timeout__"
-  end,
+  default_choice = function(player, data) return "" end,
   update_func = function(player, data)
     local room = player.room
     local state = room:getTag("ol_bp_state")
-    if type(state) ~= "table" then return end
-    if type(data) ~= "table" then return end
+    if type(state) ~= "table" or type(data) ~= "table" then return end
+    local turn = currentTurn(state)
+    if not turn then return end
 
-    local doing = data[1]
-    local general = data[2]
-    if doing ~= "ban" and doing ~= "pick" then return end
-    if type(general) ~= "string" then return end
-
-    -- 校验当前阶段与操作方
-    local side, phase = currentSide(state)
-    if not side or phase ~= doing then return end
-    local pSide = player.role:startsWith("cool") and "cool" or "warm"
-    if pSide ~= side then
-      state.message = "还未轮到你操作"
+    local typ = data[1]
+    -- 校验：必须轮到该玩家本人（兼容一控多：data[3] 为实际操作角色 id）
+    local opId = tonumber(data[3]) or player.id
+    local isTurn = (opId == turn.pid) or (player.id == turn.pid)
+    if not isTurn then
+      state.message = "ol_bp_not_your_turn"
       state.messageTo = player.id
       broadcast(room, state)
       return
     end
-    -- 校验该将仍在池中
-    if not table.contains(state.pool, general) then return end
 
-    -- 执行操作
-    table.removeOne(state.pool, general)
-    if doing == "ban" then
-      table.insert(state.banned, general)
-    else
-      table.insert(state.picked[side], general)
-    end
-    state.step = state.step + 1
-    state.message = ""
-    state.messageTo = 0
-
-    room:setTag("ol_bp_state", state)
-
-    -- 判断是否全部完成
-    local nextSide = currentSide(state)
-    if not nextSide then
-      finish(room, state)
-    else
-      broadcast(room, state)
+    if typ == "ban" or typ == "pick" then
+      -- 两段式：只有客户端点"确认"才提交；阶段必须匹配当前步
+      if typ ~= turn.phase then return end
+      doStep(room, state, data[2])
+    elseif typ == "timeout" then
+      -- 单步超时：只替当前玩家随机选一个，推进一步，绝不补齐后续
+      if #state.pool > 0 then
+        local g = table.remove(state.pool, room:random(#state.pool))
+        local saved = { phase = turn.phase, side = turn.side }
+        -- 复用 doStep 需把牌放回，这里直接内联推进避免复杂
+        if saved.phase == "ban" then
+          table.insert(state.banned, g)
+        else
+          table.insert(state.picked[saved.side], g)
+        end
+        state.step = state.step + 1
+        state.message = ""
+        state.messageTo = 0
+        room:setTag("ol_bp_state", state)
+        if currentTurn(state) then broadcast(room, state) else finish(room, state) end
+      end
     end
   end,
 }

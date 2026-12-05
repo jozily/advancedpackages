@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
+import QtQuick.Controls
 import Fk
 import LunarLtk
 import LunarLtk.Components
@@ -10,30 +11,28 @@ GraphicsBox {
   id: root
 
   property var state: ({})
-  property int selfId: 0
+  property int selfId: -1
   property bool replied: false
-  property string selfSide: ""
-  property string phaseText: ""
-  property bool myTurn: false
+  property var selectedGeneral: ""
   property int turnId: -1
-  property int selfId: 0
-  property var controlledIds: []
+  property string turnSide: ""
+  property int turnSeat: 0
+  property bool myTurn: false
+  property int timeoutSec: 20
+  property int remain: 20
+  property string phaseText: ""
 
-  width: Math.min(roomScene.width * 0.92, 1180)
-  height: Math.min(roomScene.height * 0.84, 760)
+  width: Math.min(roomScene.width * 0.92, 1200)
+  height: Math.min(roomScene.height * 0.88, 800)
 
   title.text: Lua.tr("ol__bp_pick")
 
   function normalizePayload(d) {
     if (d === undefined || d === null) return null;
-    if (typeof d === "string") {
-      try { return JSON.parse(d); } catch (e) { return null; }
-    }
+    if (typeof d === "string") { try { return JSON.parse(d); } catch (e) { return null; } }
     if (Array.isArray(d)) {
       if (d.length === 0) return null;
-      if (typeof d[0] === "string") {
-        try { return JSON.parse(d.join(",")); } catch (e) { return null; }
-      }
+      if (typeof d[0] === "string") { try { return JSON.parse(d.join(",")); } catch (e) { return null; } }
       return d;
     }
     return d;
@@ -42,51 +41,64 @@ GraphicsBox {
   function sideName(side) {
     return side === "cool" ? Lua.tr("cool_side") : Lua.tr("warm_side");
   }
-
-  function sideOfSelf() {
-    const players = root.state.players ?? [];
-    for (let i = 0; i < players.length; i++) {
-      if (Number(players[i].id) === root.selfId) {
-        return players[i].role && players[i].role.startsWith("cool") ? "cool" : "warm";
-      }
-    }
-    return "";
+  function sideShort(side) {
+    return side === "cool" ? Lua.tr("cool_short") : Lua.tr("warm_short");
   }
 
-  function computeTurn() {
-    const st = root.state;
+  function computeTurn(st) {
+    root.turnId = st.turnId ?? -1;
+    root.turnSide = st.turnSide ?? "";
+    root.turnSeat = st.turnSeat ?? 0;
+    root.timeoutSec = st.timeout ?? 20;
+    root.myTurn = (root.turnId > 0 && root.turnId === root.selfId) &&
+                  (st.phase ?? "") !== "done";
     const totalBan = (st.banSteps ?? []).length;
-    let side = "";
-    let phase = "";
-    if ((st.step ?? 1) <= totalBan) {
-      side = st.banSteps[st.step - 1];
-      phase = "ban";
-    } else if ((st.step ?? 1) <= totalBan + (st.pickSteps ?? []).length) {
-      side = st.pickSteps[st.step - 1 - totalBan];
-      phase = "pick";
-    }
-    root.selfSide = sideOfSelf();
-    // 优先用服务端下发的 turnId 判断轮到谁，避免本地 role/id 比对出错
-    root.myTurn = (st.turnId ?? -1) > 0 && Number(st.turnId) === Number(root.selfId) && root.selfId > 0;
+    const isBan = (st.step ?? 1) <= totalBan;
     if ((st.phase ?? "") === "done") {
       root.phaseText = Lua.tr("ol_bp_done");
-      root.myTurn = false;
-    } else if (phase === "ban") {
-      root.phaseText = Lua.tr("ol_bp_ban_turn").arg(sideName(side));
-    } else if (phase === "pick") {
-      root.phaseText = Lua.tr("ol_bp_pick_turn").arg(sideName(side));
+    } else if (isBan) {
+      root.phaseText = Lua.tr("ol_bp_ban_turn").arg(sideName(st.turnSide));
     } else {
-      root.phaseText = "";
+      root.phaseText = Lua.tr("ol_bp_pick_turn").arg(sideName(st.turnSide));
     }
   }
 
-  function act(doing, general) {
+  // 选中/取消只在本地，不提交；确认才发请求
+  function toggleSelect(g) {
     if (!root.myTurn) return;
-    const want = doing === "ban" ? "ban" : "pick";
+    root.selectedGeneral = (root.selectedGeneral === g) ? "" : g;
+  }
+  function confirmSelect() {
+    if (!root.myTurn || root.selectedGeneral === "") return;
     const totalBan = (root.state.banSteps ?? []).length;
-    const phase = (root.state.step ?? 1) <= totalBan ? "ban" : "pick";
-    if (want !== phase) return;
-    ClientInstance.notifyServer("PushRequest", "updatemini," + doing + "," + general + "," + root.turnId);
+    const doing = (root.state.step ?? 1) <= totalBan ? "ban" : "pick";
+    countdown.stop();
+    ClientInstance.notifyServer("PushRequest",
+      "updatemini," + doing + "," + root.selectedGeneral + "," + root.selfId);
+    root.selectedGeneral = "";
+  }
+  function cancelSelect() { root.selectedGeneral = ""; }
+
+  function restartCountdown() {
+    countdown.stop();
+    root.remain = root.timeoutSec;
+    if (root.myTurn) countdown.start();
+  }
+  function onTimeout() {
+    if (!root.myTurn) return;
+    ClientInstance.notifyServer("PushRequest",
+      "updatemini,timeout," + root.selfId);
+  }
+
+  Timer {
+    id: countdown
+    interval: 1000
+    repeat: true
+    running: false
+    onTriggered: {
+      root.remain--;
+      if (root.remain <= 0) { stop(); root.onTimeout(); }
+    }
   }
 
   ColumnLayout {
@@ -94,73 +106,75 @@ GraphicsBox {
     anchors.margins: 8
     spacing: 6
 
-    Text {
+    // 阶段提示 + 本步倒计时（仅操作方显示）
+    RowLayout {
       Layout.fillWidth: true
-      text: root.phaseText
-      color: root.myTurn ? "#D2B66B" : "#C8C8C8"
-      font.pixelSize: 18
-      font.bold: root.myTurn
-      horizontalAlignment: Text.AlignHCenter
+      spacing: 12
+      Text {
+        Layout.fillWidth: true
+        text: root.phaseText
+        color: root.myTurn ? "#D2B66B" : "#C8C8C8"
+        font.pixelSize: 18
+        font.bold: root.myTurn
+        horizontalAlignment: Text.AlignHCenter
+      }
+      Text {
+        text: root.myTurn ? (Lua.tr("ol_bp_countdown") + " " + Math.max(0, root.remain) + "s") : ""
+        color: "#FFD700"
+        font.pixelSize: 15
+        font.bold: true
+        visible: root.myTurn
+      }
     }
 
-    // 流程条：Ban 逐次序列 + Pick 蛇形逐次序列，当前步高亮
+    // 流程条：逐玩家序列，当前步金色高亮；冷/暖分色
     Rectangle {
       Layout.fillWidth: true
-      Layout.preferredHeight: 56
+      Layout.preferredHeight: 52
       color: "#33000000"
       radius: 6
       border.width: 1
       border.color: "#55C9A063"
       Column {
         anchors.fill: parent
-        anchors.margins: 5
-        spacing: 3
+        anchors.margins: 4
+        spacing: 2
+        Text {
+          text: Lua.tr("ol_bp_flow_ban")
+          color: "#E08A8A"
+          font.pixelSize: 11
+        }
         Row {
           spacing: 3
-          Text {
-            text: Lua.tr("ol_bp_flow_ban")
-            color: "#E08A8A"
-            font.pixelSize: 12
-            width: 66
-            anchors.verticalCenter: parent.verticalCenter
-          }
           Repeater {
             model: root.state.banSteps ?? []
             Rectangle {
               required property string modelData
               required property int index
-              width: 24; height: 18; radius: 3
-              color: (root.state.step ?? 1) === index + 1 ? "#D2B66B" : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
-              Text {
-                anchors.centerIn: parent
-                text: modelData === "cool" ? Lua.tr("cool_short") : Lua.tr("warm_short")
-                color: "white"; font.pixelSize: 11; font.bold: true
-              }
+              width: 22; height: 16; radius: 3
+              color: (root.state.step ?? 1) === index + 1 ? "#D2B66B"
+                : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
+              Text { anchors.centerIn: parent; text: sideShort(modelData); color: "white"; font.pixelSize: 10 }
             }
           }
         }
+        Text {
+          text: Lua.tr("ol_bp_flow_pick")
+          color: "#E3C97A"
+          font.pixelSize: 11
+        }
         Row {
           spacing: 3
-          Text {
-            text: Lua.tr("ol_bp_flow_pick")
-            color: "#E3C97A"
-            font.pixelSize: 12
-            width: 66
-            anchors.verticalCenter: parent.verticalCenter
-          }
           Repeater {
             model: root.state.pickSteps ?? []
             Rectangle {
               required property string modelData
               required property int index
               property int absStep: (root.state.banSteps ?? []).length + index + 1
-              width: 24; height: 18; radius: 3
-              color: (root.state.step ?? 1) === absStep ? "#D2B66B" : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
-              Text {
-                anchors.centerIn: parent
-                text: modelData === "cool" ? Lua.tr("cool_short") : Lua.tr("warm_short")
-                color: "white"; font.pixelSize: 11; font.bold: true
-              }
+              width: 22; height: 16; radius: 3
+              color: (root.state.step ?? 1) === absStep ? "#D2B66B"
+                : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
+              Text { anchors.centerIn: parent; text: sideShort(modelData); color: "white"; font.pixelSize: 10 }
             }
           }
         }
@@ -172,24 +186,32 @@ GraphicsBox {
       spacing: 10
       Text {
         text: Lua.tr("ol_bp_banned") + "(" + (root.state.banned ?? []).length + ")"
-        font.pixelSize: 14
+        font.pixelSize: 13
         color: "#E08A8A"
       }
       Text {
         text: Lua.tr("ol_bp_warm_picked") + "(" + ((root.state.picked ?? {}).warm ?? []).length + "/" + (root.state.pickNum ?? 0) + ")"
-        font.pixelSize: 14
+        font.pixelSize: 13
         color: "#E3C97A"
       }
       Text {
         text: Lua.tr("ol_bp_cool_picked") + "(" + ((root.state.picked ?? {}).cool ?? []).length + "/" + (root.state.pickNum ?? 0) + ")"
-        font.pixelSize: 14
+        font.pixelSize: 13
         color: "#7FB6E3"
+      }
+      Text {
+        Layout.fillWidth: true
+        text: (root.state.step ?? 1) + " / " + (root.state.totalSteps ?? 0)
+        font.pixelSize: 13
+        color: "#A8A8A8"
+        horizontalAlignment: Text.AlignRight
       }
     }
 
     Text {
       Layout.fillWidth: true
-      text: root.state.message && Number(root.state.messageTo ?? 0) === root.selfId ? root.state.message : ""
+      text: root.state.message && Number(root.state.messageTo ?? 0) === root.selfId
+            ? Lua.tr(root.state.message) : ""
       color: "#E08A8A"
       font.pixelSize: 13
       horizontalAlignment: Text.AlignHCenter
@@ -209,37 +231,62 @@ GraphicsBox {
           height: 120
           dataModel: Ltk.createGeneralCardModel(modelData)
           selectable: root.myTurn
-          onClicked: {
-            const totalBan = (root.state.banSteps ?? []).length;
-            const doing = (root.state.step ?? 1) <= totalBan ? "ban" : "pick";
-            root.act(doing, modelData);
+          // 选中高亮框（本地选中，未提交）
+          Rectangle {
+            anchors.fill: parent
+            color: "transparent"
+            border.width: 3
+            border.color: "#FFD700"
+            visible: root.myTurn && root.selectedGeneral === modelData
+            z: 5
           }
-          onRightClicked: root.parent.showInfoPopup(Qt.createComponent("LunarLtk.Pages.InfoPopups", "GeneralDetail"), { generals: [modelData] });
+          onClicked: root.toggleSelect(modelData)
+          onRightClicked: root.parent.showInfoPopup(
+            Qt.createComponent("LunarLtk.Pages.InfoPopups", "GeneralDetail"), { generals: [modelData] });
         }
       }
+    }
+
+    // 确认 / 取消：两段式提交，避免误点即定
+    RowLayout {
+      Layout.fillWidth: true
+      spacing: 16
+      Item { Layout.fillWidth: true }
+      Button {
+        text: Lua.tr("ol_bp_cancel")
+        enabled: root.myTurn && root.selectedGeneral !== ""
+        onClicked: root.cancelSelect()
+      }
+      Button {
+        text: Lua.tr("ol_bp_confirm")
+        enabled: root.myTurn && root.selectedGeneral !== ""
+        onClicked: root.confirmSelect()
+      }
+      Item { Layout.fillWidth: true }
     }
   }
 
   function loadData(data) {
-    root.selfId = Number(Self.id);
     const d = normalizePayload(data);
+    // 优先用服务端下发的 selfId（弹窗上下文 Self.id 可能不可靠）
+    root.selfId = d && d.selfId !== undefined ? Number(d.selfId) : Number(Self.id);
     if (!d) return;
-    if (d.state) root.state = d.state;
-    if (d.turnId !== undefined) root.turnId = d.turnId;
-    computeTurn();
+    if (d.state) { root.state = d.state; computeTurn(root.state); }
+    root.restartCountdown();
   }
 
   function updateData(data) {
-    // 官方协议：data 为数组，data[0] 为类型
     if (!Array.isArray(data) || data.length === 0) return;
     const type = data[0];
     if (type === "state") {
       const st = data[1];
       if (!st) return;
       root.state = st;
-      if (st.turnId !== undefined) root.turnId = st.turnId;
-      computeTurn();
+      root.selectedGeneral = "";   // 每步重置选中
+      computeTurn(st);
+      root.restartCountdown();
     } else if (type === "finished") {
+      countdown.stop();
       if (!root.replied) {
         root.replied = true;
         close();
