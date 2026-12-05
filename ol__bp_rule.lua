@@ -6,28 +6,8 @@ local rule = fk.CreateSkill {
 
 local HX = require "packages.bloodybattle.hxfs"
 
-Fk:addQmlMark {
-  name = "bloodybattle_record",
-  how_to_show = function(name, value)
-    if not value then return " " end
-    if type(value) ~= "table" then return " " end
-    local room = Fk:currentRoom()
-    local draw_pile = room.draw_pile
-    local discard_pile = room.discard_pile
-    return tostring(#draw_pile) .. "+" .. tostring(#discard_pile)
-  end,
-  qml = function(name, value, p)
-    return {
-      url = "packages/bloodybattle/qml/RecordCardsBox.qml",
-      prop = {
-        name = name,
-        value = value,
-      },
-    }
-  end,
-}
-
-
+-- 记牌器 QML mark "bloodybattle_record" 由血战 rule 全局注册，此处直接复用；
+-- 若再次 addQmlMark 会触发 "duplicated qml mark type" 警告。
 
 --记牌器
 rule:addEffect(fk.AfterCardsMove, {
