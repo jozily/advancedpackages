@@ -8056,6 +8056,8 @@ end)
 -- 这里在 pcall 之外先注册一份，重复注册为覆盖，无副作用。
 pcall(Fk.loadTranslationTable, Fk, {
   ["bp__competition_mode"] = "BP竞技",
+  ["bp_competition_mode_pack"] = "BP竞技模式包",
+  ["bp_competition_rule"] = "BP竞技规则",
   [":bp__competition_mode"] = "公共池禁用与选将模式：全员共享将池，先后手随机，后手先禁、先手先选，主帅按座次分配首发。2v2/3v3/4v4。",
   ["bp_competition_base"] = "基础设置（出牌时长在建房面板调整）",
   ["bp_competition_match"] = "对局设置（沿用血战）",

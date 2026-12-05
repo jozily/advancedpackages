@@ -116,19 +116,34 @@ local bp_getLogic = function()
     local room = self.room
     local n = #room.players
     local cfg = BP.getConfig(n)
+    if fk and fk.qInfo then
+      fk.qInfo("[BP-diag] chooseGenerals n=" .. tostring(n) .. " cfg=" .. tostring(cfg and cfg.name or "NIL"))
+    end
     if not cfg then
-      room:sendLog { type = "#OLBP 仅支持 2v2/3v3/4v4", toast = true }
-      room:gameOver("")
-      return
+      -- 人数与 2v2/3v3/4v4 不符时不再直接平局解散，降级到最接近的受支持配置，
+      -- 让对局能继续（座次/分队按实际人数裁剪），避免因建房人数误设导致开局即结束。
+      local fallback = n <= 4 and 4 or (n <= 6 and 6 or 8)
+      cfg = BP.getConfig(fallback)
+      if fk and fk.qInfo then fk.qInfo("[BP-diag] cfg fallback -> " .. tostring(fallback)) end
     end
 
     -- 1) 抽公共池
     local available = table.map(room.general_pile, Util.NameMapper)
     local pool = BP.drawPool(available, cfg.pool, function(m) return room:random(m) end)
+    if fk and fk.qInfo then
+      fk.qInfo("[BP-diag] available=" .. tostring(#available) .. " pool=" .. tostring(#pool) .. " need=" .. tostring(cfg.pool))
+    end
+    -- 将池不足（如全局禁将禁掉过多）时不再直接平局解散，用现有将池继续；
+    -- 后续 ban/pick 步骤自带空池保护，不会越界。
+    -- 保留提示，但不阻断对局。
     if #pool < cfg.pool then
       room:sendLog { type = "#NoGeneralDraw", toast = true }
-      room:gameOver("")
-      return
+    end
+    if #pool == 0 then
+      -- 极端情况：将池真的为空，才以全量武将兜底重建一次
+      local all = table.map(Fk.generals, function(g, name) return name end)
+      pool = BP.drawPool(all, cfg.pool, function(m) return room:random(m) end)
+      if fk and fk.qInfo then fk.qInfo("[BP-diag] pool rebuilt -> " .. tostring(#pool)) end
     end
 
     -- 2) 每局随机决定先后手：先手方先 Pick，后手方先 Ban
@@ -310,7 +325,22 @@ local bp_mode = fk.CreateGameMode {
   -- 血战 buildDrawPile 在 3v3competition=true 且未启用血战专用牌包时会把牌堆清空；
   -- 本模式面板没有该开关，房间若残留该设置即导致开局无牌可摸。
   build_draw_pile = function(self)
-    return GameMode.buildDrawPile(self)
+    local pile, void = GameMode.buildDrawPile(self)
+    local cnt = (type(pile) == "table") and #pile or 0
+    if fk and fk.qInfo then fk.qInfo("[BP-diag] buildDrawPile -> " .. tostring(cnt) .. " cards") end
+    -- 兜底：基类返回空牌堆时，直接取全部非衍生牌，确保有牌可摸
+    if cnt == 0 then
+      pile, void = {}, {}
+      for _, id in ipairs(Fk:getAllCardIds()) do
+        if Fk:getCardById(id).is_derived then
+          table.insert(void, id)
+        else
+          table.insert(pile, id)
+        end
+      end
+      if fk and fk.qInfo then fk.qInfo("[BP-diag] buildDrawPile rebuilt -> " .. tostring(#pile)) end
+    end
+    return pile, void
   end,
   get_adjusted = BloodMode.getAdjustedProperty,
 }
