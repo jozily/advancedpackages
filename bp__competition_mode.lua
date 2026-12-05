@@ -128,10 +128,13 @@ local bp_getLogic = function()
     end
 
     -- 1) 抽公共池
-    local available = table.map(room.general_pile, Util.NameMapper)
+    -- room.general_pile 由引擎 Room:makeGeneralPile 构造，元素已是武将名字字符串。
+    -- 不能再套 Util.NameMapper（实现为 return e.name），否则字符串取 .name 得到 nil，
+    -- table.map 产出全 nil 数组，#available 为 0，整个公共池为空。
+    local available = room.general_pile
     local pool = BP.drawPool(available, cfg.pool, function(m) return room:random(m) end)
     if fk and fk.qInfo then
-      fk.qInfo("[BP-diag] available=" .. tostring(#available) .. " pool=" .. tostring(#pool) .. " need=" .. tostring(cfg.pool))
+      fk.qInfo("[BP-diag] available=" .. tostring(#available) .. " first=" .. tostring(available[1]) .. " pool=" .. tostring(#pool) .. " need=" .. tostring(cfg.pool))
     end
     -- 将池不足（如全局禁将禁掉过多）时不再直接平局解散，用现有将池继续；
     -- 后续 ban/pick 步骤自带空池保护，不会越界。
@@ -141,7 +144,12 @@ local bp_getLogic = function()
     end
     if #pool == 0 then
       -- 极端情况：将池真的为空，才以全量武将兜底重建一次
-      local all = table.map(Fk.generals, function(g, name) return name end)
+      -- Fk.generals 是 name -> general 字典，table.map 走 ipairs 会得到空数组，
+      -- 必须用 pairs 逐个收集名字。
+      local all = {}
+      for name, _ in pairs(Fk.generals) do
+        table.insert(all, name)
+      end
       pool = BP.drawPool(all, cfg.pool, function(m) return room:random(m) end)
       if fk and fk.qInfo then fk.qInfo("[BP-diag] pool rebuilt -> " .. tostring(#pool)) end
     end
