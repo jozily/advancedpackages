@@ -220,4 +220,10 @@ function M.applyBans(pool, banList)
   return rest
 end
 
+-- 机器人/AI 座位：官方约定 id < 0 为 Robot（见 ltk/server/events/gameflow.lua）。
+-- BP 轮流 Ban/Pick 时，这些座位无法在客户端操作，必须由服务端代选。
+function M.isRobot(pid)
+  return type(pid) == "number" and pid < 0
+end
+
 return M

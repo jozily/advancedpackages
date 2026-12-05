@@ -223,21 +223,35 @@ local bp_getLogic = function()
         }
       end),
     }
+    -- 开头的 AI/Robot 座位（id < 0）服务端先替它们随机禁/选掉，
+    -- 保证 miniGame 交到客户端的第一步一定是真人，禁将页面不会出现全灰干等超时。
+    local guard = 0
+    while turns[state.step] and BP.isRobot(turns[state.step].pid) do
+      guard = guard + 1
+      if guard > #turns + 1 then break end
+      local t = turns[state.step]
+      if #state.pool > 0 then
+        local g = table.remove(state.pool, room:random(#state.pool))
+        if t.phase == "ban" then
+          table.insert(state.banned, g)
+        else
+          table.insert(state.picked[t.side], g)
+        end
+      end
+      state.step = state.step + 1
+    end
+    -- 跳过 AI 后同步当前步字段，客户端 loadData 读的就是 state 里的值
+    local nowTurn = turns[state.step]
+    state.turnId = nowTurn and nowTurn.pid or -1
+    state.turnSide = nowTurn and nowTurn.side or ""
+    state.turnSeat = nowTurn and nowTurn.seat or 0
+    state.turnPhase = nowTurn and nowTurn.phase or "ban"
     room:setTag("ol_bp_state", state)
 
     -- 4) Ban/Pick miniGame
-    -- 初始 turnId：把当前操作方里在线玩家的 id 下发给客户端，
-    -- 让第一步就能正确判断"轮到我"（否则 myTurn 一直为 false，选不了将）
-    local firstTurnId = -1
-    local firstSide = state.banSteps[1]
-    if firstSide then
-      for _, pp in ipairs(room.players) do
-        if pp.role:startsWith(firstSide) and pp.id > 0 then
-          firstTurnId = pp.id
-          break
-        end
-      end
-    end
+    -- 初始 turnId：直接用当前步的真实 pid（已跳过 AI，必为真人），
+    -- 客户端 loadData 据此判断"轮到我"。
+    local firstTurnId = state.turnId
     local dataTable = {}
     for _, pp in ipairs(room.players) do
       -- selfId 由服务端下发（客户端 Self.id 在弹窗上下文不可靠），逐玩家判断 myTurn
@@ -403,16 +417,9 @@ local W = require "ui_emu.preferences"
 bp_mode.ui_settings = {
   W.PreferenceGroup {
     title = "bp_competition_base",
-    W.SpinRow {
-      _settingsKey = "generalTimeout",
-      title = "Choose General timeout",
-      from = 10, to = 60,
-    },
-    W.SpinRow {
-      _settingsKey = "luckTime",
-      title = "Luck Card Times",
-      from = 0, to = 999,
-    },
+    -- 选将时长（generalTimeout）与手气卡次数（luckTime）由官方建房面板
+    -- Properties 组统一管理；本模式不再重复定义同 key 控件，避免重复绑定变灰。
+    -- 代码里 room:getSettings("generalTimeout") 仍读官方值，无需改动。
     -- 公共池大小：仅允许调大（选 30/36/40，低于该人数默认值时仍用默认值）
     W.ComboRow {
       _settingsKey = "bpPoolSize",

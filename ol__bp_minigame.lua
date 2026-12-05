@@ -5,6 +5,8 @@
 -- "updatemini,timeout,<pid>"，服务端为该玩家随机选一个并推进一步；绝不一次补齐全部。
 -- 广播统一用官方 table 协议 {"state", data} / {"finished"}。
 
+local BP = require "packages.advancedpackages.ol_bp_core"
+
 local function currentTurn(state)
   return state.turns and state.turns[state.step]
 end
@@ -49,8 +51,8 @@ local function finish(room, state)
   room:doBroadcastNotify("UpdateMiniGame", { "finished" })
 end
 
--- 执行一步（ban 或 pick），推进一步；nextStep 决定继续广播还是结束
-local function doStep(room, state, general)
+-- 真正把某个将记入当前步并推进 state.step（不广播）。
+local function applyGeneral(state, general)
   local turn = currentTurn(state)
   if not turn or type(general) ~= "string" then return false end
   if not table.contains(state.pool, general) then return false end
@@ -64,13 +66,41 @@ local function doStep(room, state, general)
   state.step = state.step + 1
   state.message = ""
   state.messageTo = 0
-  room:setTag("ol_bp_state", state)
+  return true
+end
 
-  if currentTurn(state) then
-    broadcast(room, state)   -- 逐个玩家轮流：一步一人，广播后由下一位操作
-  else
-    finish(room, state)
+-- 推进到底：连续跳过 AI/Robot 座位（id < 0），服务端替它们随机选，
+-- 直到轮到真人玩家或全部结束。避免真人卡在 AI 回合、禁将页面全灰只能等超时。
+-- 返回 true 表示广播了 state（轮到真人），false 表示已结束。
+local function advanceAndBroadcast(room, state)
+  local guard = 0
+  while currentTurn(state) do
+    guard = guard + 1
+    if guard > #state.turns + 1 then break end  -- 防御：绝不无限循环
+    local turn = currentTurn(state)
+    if BP.isRobot(turn.pid) then
+      -- AI 座位：随机选一个（有牌才选），立即推进一步，不广播中间态
+      if #state.pool > 0 then
+        applyGeneral(state, table.remove(state.pool, room:random(#state.pool)))
+      else
+        state.step = state.step + 1
+      end
+    else
+      -- 真人座位：广播当前 state，交给该玩家操作
+      room:setTag("ol_bp_state", state)
+      broadcast(room, state)
+      return true
+    end
   end
+  room:setTag("ol_bp_state", state)
+  finish(room, state)
+  return false
+end
+
+-- 执行一步（ban 或 pick），推进一步；随后自动跳过 AI 回合再广播。
+local function doStep(room, state, general)
+  if not applyGeneral(state, general) then return false end
+  advanceAndBroadcast(room, state)
   return true
 end
 
@@ -101,21 +131,11 @@ Fk:addMiniGame {
       if typ ~= turn.phase then return end
       doStep(room, state, data[2])
     elseif typ == "timeout" then
-      -- 单步超时：只替当前玩家随机选一个，推进一步，绝不补齐后续
+      -- 单步超时：替当前玩家随机选一个推进一步，随后自动跳过 AI 回合再广播。
+      -- 真人超时只推进自己这一步，不会一次补齐后续真人步骤。
       if #state.pool > 0 then
-        local g = table.remove(state.pool, room:random(#state.pool))
-        local saved = { phase = turn.phase, side = turn.side }
-        -- 复用 doStep 需把牌放回，这里直接内联推进避免复杂
-        if saved.phase == "ban" then
-          table.insert(state.banned, g)
-        else
-          table.insert(state.picked[saved.side], g)
-        end
-        state.step = state.step + 1
-        state.message = ""
-        state.messageTo = 0
-        room:setTag("ol_bp_state", state)
-        if currentTurn(state) then broadcast(room, state) else finish(room, state) end
+        applyGeneral(state, table.remove(state.pool, room:random(#state.pool)))
+        advanceAndBroadcast(room, state)
       end
     end
   end,
