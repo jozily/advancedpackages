@@ -357,6 +357,8 @@ Fk:loadTranslationTable {
   ["ol_bp_banned"] = "已禁用",
   ["ol_bp_warm_picked"] = "暖方已选",
   ["ol_bp_cool_picked"] = "冷方已选",
+  ["cool_side"] = "冷色方",
+  ["warm_side"] = "暖色方",
   ["ol_bp_assign_tip"] = "请按己方座次顺序，为每名队员依次选择首发武将",
   ["ol_bp_assign_wait"] = "待分配",
 }
