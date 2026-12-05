@@ -128,6 +128,21 @@ local bp_getLogic = function()
   -- 覆写选将：公共池 → Ban → 蛇形 Pick → 暗扣首发 → 主帅按座次分配 → 写入双方备选池
   function logic:chooseGenerals()
     local room = self.room
+
+    -- 血战同款「真操作时长 / 真选将时长」：高于官方默认值才生效，最多半小时。
+    -- 搬运自 bloodbattle/hx__3v3_mode.lua，让 BP 房间可单独调大时长。
+    local moreTimeout = room:getSettings("MoreTimeout")
+    local moreGeneralTimeout = room:getSettings("MoreGeneralTimeout")
+    if type(moreTimeout) == "number" and moreTimeout > room.timeout then
+      room.timeout = math.min(moreTimeout, 1800)
+    end
+    if type(moreGeneralTimeout) == "number" then
+      local cur = tonumber(room:getSettings("generalTimeout")) or room.timeout
+      if moreGeneralTimeout > cur then
+        room.settings._game.generalTimeout = math.min(moreGeneralTimeout, 1800)
+      end
+    end
+
     local n = #room.players
     local cfg = BP.getConfig(n)
     if fk and fk.qInfo then
@@ -223,13 +238,21 @@ local bp_getLogic = function()
         }
       end),
     }
-    -- 开头的 AI/Robot 座位（id < 0）服务端先替它们随机禁/选掉，
-    -- 保证 miniGame 交到客户端的第一步一定是真人，禁将页面不会出现全灰干等超时。
+    -- 开头「无人操控」的座位（纯 AI / 掉线）服务端先替它们随机禁/选掉，
+    -- 保证 miniGame 交到客户端的第一步一定是玩家或其操控的电脑席位。
+    -- 注意：真人操控的电脑席位 id 虽为负，但控制器在线，绝不能跳过——
+    -- 否则玩家一控多时轮到自己操控的席位会被自动禁掉，且禁将页面全灰。
+    local function seatOnline(pid)
+      local p = pid and room:getPlayerById(pid)
+      return p ~= nil and p.serverplayer ~= nil and p.serverplayer:getState() == fk.Player_Online
+    end
     local guard = 0
-    while turns[state.step] and BP.isRobot(turns[state.step].pid) do
+    while turns[state.step] do
+      local t = turns[state.step]
+      local seat = t.pid and room:getPlayerById(t.pid)
+      if not BP.needsAutoPlay(seat, seatOnline) then break end
       guard = guard + 1
       if guard > #turns + 1 then break end
-      local t = turns[state.step]
       if #state.pool > 0 then
         local g = table.remove(state.pool, room:random(#state.pool))
         if t.phase == "ban" then
@@ -254,8 +277,12 @@ local bp_getLogic = function()
     local firstTurnId = state.turnId
     local dataTable = {}
     for _, pp in ipairs(room.players) do
-      -- selfId 由服务端下发（客户端 Self.id 在弹窗上下文不可靠），逐玩家判断 myTurn
-      dataTable[pp.id] = { state = state, mode = "bp", turnId = firstTurnId, selfId = pp.id }
+      -- selfId 由服务端下发（客户端 Self.id 在弹窗上下文不可靠）
+      -- controlledIds：该真人操控的所有席位（一控多时 turnId 可能是被操控的电脑席位）
+      dataTable[pp.id] = {
+        state = state, mode = "bp", turnId = firstTurnId, selfId = pp.id,
+        controlledIds = BP.controlledIds(room.players, pp),
+      }
     end
     room:askToMiniGame(room.players, {
       skill_name = "ol_bp_select",
@@ -417,9 +444,21 @@ local W = require "ui_emu.preferences"
 bp_mode.ui_settings = {
   W.PreferenceGroup {
     title = "bp_competition_base",
-    -- 选将时长（generalTimeout）与手气卡次数（luckTime）由官方建房面板
-    -- Properties 组统一管理；本模式不再重复定义同 key 控件，避免重复绑定变灰。
-    -- 代码里 room:getSettings("generalTimeout") 仍读官方值，无需改动。
+    -- 手气卡次数（luckTime）仍由官方建房面板 Properties 组统一管理，不重复定义。
+    -- 真操作/真选将时长：搬运自血战，高于官方默认值才生效，最多半小时。
+    -- key 与标题沿用血战包已注册项，不重复定义翻译，避免全局覆盖。
+    W.SpinRow {
+      _settingsKey = "MoreTimeout",
+      title = "hx_settings_more_timeout_title",
+      from = 0,
+      to = 1800,
+    },
+    W.SpinRow {
+      _settingsKey = "MoreGeneralTimeout",
+      title = "hx_settings_more_general_timeout_title",
+      from = 0,
+      to = 1800,
+    },
     -- 公共池大小：仅允许调大（选 30/36/40，低于该人数默认值时仍用默认值）
     W.ComboRow {
       _settingsKey = "bpPoolSize",

@@ -220,10 +220,36 @@ function M.applyBans(pool, banList)
   return rest
 end
 
--- 机器人/AI 座位：官方约定 id < 0 为 Robot（见 ltk/server/events/gameflow.lua）。
--- BP 轮流 Ban/Pick 时，这些座位无法在客户端操作，必须由服务端代选。
-function M.isRobot(pid)
-  return type(pid) == "number" and pid < 0
+-- 一控多判定（照官方 gamemode/2v2.lua 范式）：
+-- 真人操控的电脑席位虽然 id < 0，但其 serverplayer 是在线真人，仍可由玩家操作。
+-- 只有「无人操控」的座位（serverplayer 不在线 / 等于自身 AI）才算真正 AI，需服务端代选。
+
+--- 同一真人控制的所有席位 id。players 为 room.players，player 为其中任一席位。
+--- 每个席位对象需带 serverplayer（控制器）字段。
+function M.controlledIds(players, player)
+  if not player or not player.serverplayer then return { player and player.id or -1 } end
+  return table.map(table.filter(players, function(p)
+    return p.serverplayer == player.serverplayer
+  end), function(p) return p.id end)
+end
+
+--- player 的控制器是否正操控 playerId 这个席位（一控多时关键）。
+function M.controlsPlayer(players, player, playerId)
+  local target = table.find(players, function(p) return p.id == playerId end)
+  if not target or not player then return false end
+  if player.serverplayer and target.serverplayer then
+    return player.serverplayer == target.serverplayer
+  end
+  return player.id == target.id
+end
+
+--- 席位是否真正无人操控（AI/掉线），需要服务端代选。
+--- 照官方 2v2.lua m_2v2_bpIsOnline：只看控制器是否 Player_Online。
+--- 真人操控的电脑席位，其 serverplayer 是在线真人 → 返回 false（由人操作，不代选）。
+--- isOnline(player) 由调用方注入 room 判定：player.serverplayer:getState() == fk.Player_Online。
+function M.needsAutoPlay(player, isOnline)
+  if not player then return true end
+  return not isOnline(player)
 end
 
 return M

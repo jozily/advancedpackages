@@ -21,6 +21,7 @@ GraphicsBox {
 
   property var state: ({})
   property int selfId: -1
+  property var controlledIds: []
   property bool replied: false
   property string selectedGeneral: ""
   property int turnId: -1
@@ -68,6 +69,12 @@ GraphicsBox {
     return side === "cool" ? Lua.tr("cool_short") : Lua.tr("warm_short");
   }
 
+  // 当前 turnId 是否由我操控（官方 2v2_bp.qml controlsPlayer 范式）：
+  // 一控多时 turnId 可能是被操控的电脑席位 id（负数），不能用 turnId === selfId 或 turnId > 0。
+  function controlsPlayer(pid) {
+    return root.controlledIds.some(function(id) { return Number(id) === Number(pid); });
+  }
+
   function computeTurn(st) {
     root.turnId = st.turnId ?? -1;
     root.turnSide = st.turnSide ?? "";
@@ -75,8 +82,7 @@ GraphicsBox {
     // 服务端直接下发当前步的 ban/pick；不要对 Lua 数组取 .length（QML 里不可靠）
     root.turnPhase = st.turnPhase ?? "ban";
     root.timeoutSec = st.timeout ?? 20;
-    root.myTurn = (root.turnId > 0 && root.turnId === root.selfId) &&
-                  (st.phase ?? "") !== "done";
+    root.myTurn = controlsPlayer(root.turnId) && (st.phase ?? "") !== "done";
     const isBan = root.turnPhase === "ban";
     if ((st.phase ?? "") === "done") {
       root.phaseText = Lua.tr("ol_bp_done");
@@ -97,8 +103,10 @@ GraphicsBox {
     // 用服务端下发的 turnPhase 判断本步类型，彻底避免对 Lua 数组取 .length
     const doing = root.turnPhase === "ban" ? "ban" : "pick";
     countdown.stop();
+    // 第 4 段传 turnId（当前操作席位），一控多时它可能是被操控的电脑席位；
+    // 服务端用 controlledIds/serverplayer 判断归属，不能用 selfId。
     ClientInstance.notifyServer("PushRequest",
-      "updatemini," + doing + "," + root.selectedGeneral + "," + root.selfId);
+      "updatemini," + doing + "," + root.selectedGeneral + "," + root.turnId);
     root.selectedGeneral = "";
   }
   function cancelSelect() { root.selectedGeneral = ""; }
@@ -110,7 +118,8 @@ GraphicsBox {
   }
   function onTimeout() {
     if (!root.myTurn) return;
-    ClientInstance.notifyServer("PushRequest", "updatemini,timeout," + root.selfId);
+    // 带上 turnId，服务端据此确认是_current turn 的操控者在超时
+    ClientInstance.notifyServer("PushRequest", "updatemini,timeout," + root.turnId);
   }
 
   Timer {
@@ -239,7 +248,7 @@ GraphicsBox {
 
     Text {
       Layout.fillWidth: true
-      text: root.state.message && Number(root.state.messageTo ?? 0) === root.selfId
+      text: root.state.message && controlsPlayer(root.state.messageTo ?? 0)
             ? Lua.tr(root.state.message) : ""
       color: "#E08A8A"
       font.pixelSize: 13
@@ -330,6 +339,7 @@ GraphicsBox {
     const d = normalizePayload(data);
     // selfId 优先用服务端下发值（弹窗上下文 Self.id 不可靠）
     root.selfId = d && d.selfId !== undefined ? Number(d.selfId) : Number(Cpp.self.id);
+    root.controlledIds = d && d.controlledIds ? d.controlledIds : [root.selfId];
     if (!d) return;
     if (d.state) { root.state = d.state; computeTurn(root.state); }
     root.restartCountdown();
@@ -342,6 +352,7 @@ GraphicsBox {
       const st = data[1];
       if (!st) return;
       root.state = st;
+      if (st.controlledIds) root.controlledIds = st.controlledIds;
       root.selectedGeneral = "";   // 每步重置选中
       computeTurn(st);
       root.restartCountdown();
