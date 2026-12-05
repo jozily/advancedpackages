@@ -19,6 +19,7 @@ local function broadcast(room, state)
     turns = state.turns,
     step = state.step,
     totalSteps = state.turns and #state.turns or 0,
+    totalBan = #state.banSteps,
     banned = state.banned,
     picked = state.picked,
     firstSide = state.firstSide,
@@ -31,6 +32,8 @@ local function broadcast(room, state)
     turnId = turn and turn.pid or -1,
     turnSide = turn and turn.side or "",
     turnSeat = turn and turn.seat or 0,
+    -- 当前步是 ban 还是 pick：直接下发，避免客户端对 Lua 数组取 .length 失效
+    turnPhase = turn and turn.phase or "ban",
     message = state.message or "",
     messageTo = state.messageTo or 0,
     timeout = state.timeout or 20,

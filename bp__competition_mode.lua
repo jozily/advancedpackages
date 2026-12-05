@@ -201,6 +201,8 @@ local bp_getLogic = function()
       turnId = turns[1] and turns[1].pid or -1,
       turnSide = turns[1] and turns[1].side or "",
       turnSeat = turns[1] and turns[1].seat or 0,
+      turnPhase = turns[1] and turns[1].phase or "ban",
+      totalBan = #banSteps,
       timeout = math.max(10, math.min(tonumber(room:getSettings("generalTimeout")) or tonumber(room.timeout) or 20, 60)),
       banned = {},
       picked = { warm = {}, cool = {} },

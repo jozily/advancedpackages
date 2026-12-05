@@ -26,6 +26,7 @@ GraphicsBox {
   property int turnId: -1
   property string turnSide: ""
   property int turnSeat: 0
+  property string turnPhase: "ban"
   property bool myTurn: false
   property int timeoutSec: 20
   property int remain: 20
@@ -71,11 +72,12 @@ GraphicsBox {
     root.turnId = st.turnId ?? -1;
     root.turnSide = st.turnSide ?? "";
     root.turnSeat = st.turnSeat ?? 0;
+    // 服务端直接下发当前步的 ban/pick；不要对 Lua 数组取 .length（QML 里不可靠）
+    root.turnPhase = st.turnPhase ?? "ban";
     root.timeoutSec = st.timeout ?? 20;
     root.myTurn = (root.turnId > 0 && root.turnId === root.selfId) &&
                   (st.phase ?? "") !== "done";
-    const totalBan = (st.banSteps ?? []).length;
-    const isBan = (st.step ?? 1) <= totalBan;
+    const isBan = root.turnPhase === "ban";
     if ((st.phase ?? "") === "done") {
       root.phaseText = Lua.tr("ol_bp_done");
     } else if (isBan) {
@@ -92,8 +94,8 @@ GraphicsBox {
   }
   function confirmSelect() {
     if (!root.myTurn || root.selectedGeneral === "") return;
-    const totalBan = (root.state.banSteps ?? []).length;
-    const doing = (root.state.step ?? 1) <= totalBan ? "ban" : "pick";
+    // 用服务端下发的 turnPhase 判断本步类型，彻底避免对 Lua 数组取 .length
+    const doing = root.turnPhase === "ban" ? "ban" : "pick";
     countdown.stop();
     ClientInstance.notifyServer("PushRequest",
       "updatemini," + doing + "," + root.selectedGeneral + "," + root.selfId);
@@ -197,7 +199,7 @@ GraphicsBox {
             Rectangle {
               required property string modelData
               required property int index
-              property int absStep: (root.state.banSteps ?? []).length + index + 1
+              property int absStep: (root.state.totalBan ?? 0) + index + 1
               width: 22; height: 15; radius: 3
               color: (root.state.step ?? 1) === absStep ? "#D2B66B"
                 : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
