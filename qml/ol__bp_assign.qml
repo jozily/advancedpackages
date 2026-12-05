@@ -112,27 +112,17 @@ GraphicsBox {
   }
 
   function updateData(data) {
-    if (data === "" || (Array.isArray(data) && data.length === 0)) {
+    if (!Array.isArray(data) || data.length === 0) return;
+    const type = data[0];
+    if (type === "state") {
+      root.state = data[1];
+    } else if (type === "finished" || type === "assign-done") {
       if (!root.replied) {
         root.replied = true;
         close();
         Ltk.roomModel.deActivate();
         ClientInstance.replyToServer("", "done");
       }
-      return;
     }
-    if (typeof data === "string" && data === "assign-done") {
-      if (!root.replied) {
-        root.replied = true;
-        close();
-        Ltk.roomModel.deActivate();
-        ClientInstance.replyToServer("", "done");
-      }
-      return;
-    }
-    if (typeof data !== "string" || data.indexOf("sync,") !== 0) return;
-    const payload = normalizePayload(data.slice(5));
-    if (!payload || payload.type !== "assign") return;
-    root.state = payload.state;
   }
 }

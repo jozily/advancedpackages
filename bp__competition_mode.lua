@@ -188,9 +188,21 @@ local bp_getLogic = function()
     room:setTag("ol_bp_state", state)
 
     -- 4) Ban/Pick miniGame
+    -- 初始 turnId：把当前操作方里在线玩家的 id 下发给客户端，
+    -- 让第一步就能正确判断"轮到我"（否则 myTurn 一直为 false，选不了将）
+    local firstTurnId = -1
+    local firstSide = state.banSteps[1]
+    if firstSide then
+      for _, pp in ipairs(room.players) do
+        if pp.role:startsWith(firstSide) and pp.id > 0 then
+          firstTurnId = pp.id
+          break
+        end
+      end
+    end
     local dataTable = {}
     for _, pp in ipairs(room.players) do
-      dataTable[pp.id] = { state = state, mode = "bp" }
+      dataTable[pp.id] = { state = state, mode = "bp", turnId = firstTurnId }
     end
     room:askToMiniGame(room.players, {
       skill_name = "ol_bp_select",

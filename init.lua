@@ -8071,6 +8071,10 @@ pcall(Fk.loadTranslationTable, Fk, {
   ["ol_bp_cool_picked"] = "冷方已选",
   ["cool_side"] = "冷色方",
   ["warm_side"] = "暖色方",
+  ["ol_bp_flow_ban"] = "禁用:",
+  ["ol_bp_flow_pick"] = "选将:",
+  ["cool_short"] = "冷",
+  ["warm_short"] = "暖",
   ["ol_bp_assign_tip"] = "请按己方座次顺序，为每名队员依次选择首发武将",
   ["ol_bp_assign_wait"] = "待分配",
 })

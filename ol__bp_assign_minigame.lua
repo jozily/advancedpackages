@@ -7,18 +7,15 @@
 local json = require "json"
 
 local function broadcast(room, state)
-  local sync = "sync," .. json.encode({
-    type = "assign",
-    state = {
-      pool = state.pool,
-      seats = state.seats,          -- {{id, seat, screenName, general}, ...}
-      nextIndex = state.nextIndex,  -- 当前正在为第几个座位选将
-      onstage = state.onstage,
-    },
-  })
+  local data = { "state", {
+    pool = state.pool,
+    seats = state.seats,          -- {{id, seat, screenName, general}, ...}
+    nextIndex = state.nextIndex,  -- 当前正在为第几个座位选将
+    onstage = state.onstage,
+  } }
   for _, p in ipairs(room.players) do
     if p.id == state.marshalId then
-      p:doNotify("UpdateMiniGame", sync)
+      p:doNotify("UpdateMiniGame", data)
     end
   end
 end
@@ -51,7 +48,7 @@ Fk:addMiniGame {
       -- 本方分配完成，通知该主帅结束
       for _, p in ipairs(room.players) do
         if p.id == state.marshalId then
-          p:doNotify("UpdateMiniGame", "assign-done")
+          p:doNotify("UpdateMiniGame", { "finished" })
         end
       end
     else

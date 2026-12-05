@@ -15,6 +15,9 @@ GraphicsBox {
   property string selfSide: ""
   property string phaseText: ""
   property bool myTurn: false
+  property int turnId: -1
+  property int selfId: 0
+  property var controlledIds: []
 
   width: Math.min(roomScene.width * 0.92, 1180)
   height: Math.min(roomScene.height * 0.84, 760)
@@ -63,7 +66,8 @@ GraphicsBox {
       phase = "pick";
     }
     root.selfSide = sideOfSelf();
-    root.myTurn = !!side && side === root.selfSide && root.selfId > 0;
+    // 优先用服务端下发的 turnId 判断轮到谁，避免本地 role/id 比对出错
+    root.myTurn = (st.turnId ?? -1) > 0 && Number(st.turnId) === Number(root.selfId) && root.selfId > 0;
     if ((st.phase ?? "") === "done") {
       root.phaseText = Lua.tr("ol_bp_done");
       root.myTurn = false;
@@ -82,7 +86,7 @@ GraphicsBox {
     const totalBan = (root.state.banSteps ?? []).length;
     const phase = (root.state.step ?? 1) <= totalBan ? "ban" : "pick";
     if (want !== phase) return;
-    ClientInstance.notifyServer("PushRequest", "updatemini," + doing + "," + general);
+    ClientInstance.notifyServer("PushRequest", "updatemini," + doing + "," + general + "," + root.turnId);
   }
 
   ColumnLayout {
@@ -97,6 +101,70 @@ GraphicsBox {
       font.pixelSize: 18
       font.bold: root.myTurn
       horizontalAlignment: Text.AlignHCenter
+    }
+
+    // 流程条：Ban 逐次序列 + Pick 蛇形逐次序列，当前步高亮
+    Rectangle {
+      Layout.fillWidth: true
+      Layout.preferredHeight: 56
+      color: "#33000000"
+      radius: 6
+      border.width: 1
+      border.color: "#55C9A063"
+      Column {
+        anchors.fill: parent
+        anchors.margins: 5
+        spacing: 3
+        Row {
+          spacing: 3
+          Text {
+            text: Lua.tr("ol_bp_flow_ban")
+            color: "#E08A8A"
+            font.pixelSize: 12
+            width: 66
+            anchors.verticalCenter: parent.verticalCenter
+          }
+          Repeater {
+            model: root.state.banSteps ?? []
+            Rectangle {
+              required property string modelData
+              required property int index
+              width: 24; height: 18; radius: 3
+              color: (root.state.step ?? 1) === index + 1 ? "#D2B66B" : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
+              Text {
+                anchors.centerIn: parent
+                text: modelData === "cool" ? Lua.tr("cool_short") : Lua.tr("warm_short")
+                color: "white"; font.pixelSize: 11; font.bold: true
+              }
+            }
+          }
+        }
+        Row {
+          spacing: 3
+          Text {
+            text: Lua.tr("ol_bp_flow_pick")
+            color: "#E3C97A"
+            font.pixelSize: 12
+            width: 66
+            anchors.verticalCenter: parent.verticalCenter
+          }
+          Repeater {
+            model: root.state.pickSteps ?? []
+            Rectangle {
+              required property string modelData
+              required property int index
+              property int absStep: (root.state.banSteps ?? []).length + index + 1
+              width: 24; height: 18; radius: 3
+              color: (root.state.step ?? 1) === absStep ? "#D2B66B" : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
+              Text {
+                anchors.centerIn: parent
+                text: modelData === "cool" ? Lua.tr("cool_short") : Lua.tr("warm_short")
+                color: "white"; font.pixelSize: 11; font.bold: true
+              }
+            }
+          }
+        }
+      }
     }
 
     RowLayout {
@@ -157,23 +225,27 @@ GraphicsBox {
     const d = normalizePayload(data);
     if (!d) return;
     if (d.state) root.state = d.state;
+    if (d.turnId !== undefined) root.turnId = d.turnId;
     computeTurn();
   }
 
   function updateData(data) {
-    if (data === "" || (Array.isArray(data) && data.length === 0)) {
+    // 官方协议：data 为数组，data[0] 为类型
+    if (!Array.isArray(data) || data.length === 0) return;
+    const type = data[0];
+    if (type === "state") {
+      const st = data[1];
+      if (!st) return;
+      root.state = st;
+      if (st.turnId !== undefined) root.turnId = st.turnId;
+      computeTurn();
+    } else if (type === "finished") {
       if (!root.replied) {
         root.replied = true;
         close();
         Ltk.roomModel.deActivate();
         ClientInstance.replyToServer("", "done");
       }
-      return;
     }
-    if (typeof data !== "string" || data.indexOf("sync,") !== 0) return;
-    const payload = normalizePayload(data.slice(5));
-    if (!payload || payload.type !== "state") return;
-    root.state = payload.state;
-    computeTurn();
   }
 }
