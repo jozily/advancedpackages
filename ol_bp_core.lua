@@ -56,6 +56,30 @@ function M.banSteps(playerNum, secondSide)
   return steps
 end
 
+-- 房间设置「禁将强度」：每方在正常基础上各多禁 extraPerSide 个（0/2/4）。
+-- 保留原有的 1-2-1 / 1-2-2-1 / 1-2-2-2-1 段式蛇形不变，只在末尾交替追加，
+-- 从后手方开始，双方各追加 extraPerSide 个，从而每方总量 = 正常配额 + extraPerSide。
+function M.banStepsEx(playerNum, secondSide, extraPerSide)
+  local steps = M.banSteps(playerNum, secondSide)
+  extraPerSide = extraPerSide or 0
+  local firstSide = other(secondSide)
+  for _ = 1, extraPerSide do
+    table.insert(steps, secondSide)
+    table.insert(steps, firstSide)
+  end
+  return steps
+end
+
+-- 房间设置「公共池大小」：仅允许调大。
+-- chosen 为 30/36/40（或 nil=按人数默认）；base 为按人数默认 24/30/36。
+-- 取 max(base, chosen)，因此选小于默认值的档不会把池子调小。
+function M.poolSizeFor(playerNum, chosen)
+  local cfg = M.CONFIG[playerNum]
+  local base = cfg and cfg.pool or 30
+  if type(chosen) == "number" and chosen > base then return chosen end
+  return base
+end
+
 -- 生成 Pick 轮次序列。先手先选，蛇形。
 -- 2v2: 1-2-2-2-2-1  3v3: 1-2-2-2-2-2-2-1  4v4: 1-2-2-2-2-2-2-2-2-1
 -- 段序列为：先手1，之后交替各2（第2段后手），最后后手收尾1。
@@ -112,12 +136,13 @@ function M.playerTurns(sideSteps, players, firstSide)
 end
 
 -- 校验：Ban 总数 / Pick 每方数量 / 各段合计
-function M.verify(playerNum, secondSide)
+function M.verify(playerNum, secondSide, extraPerSide)
   local cfg = M.CONFIG[playerNum]
   if not cfg then return false, "unsupported playerNum " .. tostring(playerNum) end
-  local banSteps = M.banSteps(playerNum, secondSide)
+  local banSteps = M.banStepsEx(playerNum, secondSide, extraPerSide)
   local banTotal = 0
   for _, n in ipairs(cfg.ban) do banTotal = banTotal + n end
+  banTotal = banTotal + 2 * (extraPerSide or 0)
   if #banSteps ~= banTotal then return false, "ban steps mismatch" end
 
   local firstSide = other(secondSide)

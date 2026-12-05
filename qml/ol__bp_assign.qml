@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import Fk
@@ -6,14 +9,18 @@ import LunarLtk.Components
 import LunarLtk.Pages.Popups
 import Fk.Components.Common
 
+// BP竞技：主帅按座次分配首发。布局照官方范式，显式声明 roomScene。
 GraphicsBox {
   id: root
+
+  readonly property var roomScene: Ltk.roomScene
 
   property var state: ({})
   property bool replied: false
 
-  width: Math.min(roomScene.width * 0.92, 1180)
-  height: Math.min(roomScene.height * 0.84, 760)
+  movable: false
+  width: roomScene.width
+  height: roomScene.height
 
   title.text: Lua.tr("ol__bp_assign")
 
@@ -38,11 +45,15 @@ GraphicsBox {
 
   ColumnLayout {
     anchors.fill: parent
-    anchors.margins: 8
+    anchors.leftMargin: 16
+    anchors.rightMargin: 16
+    anchors.topMargin: 34
+    anchors.bottomMargin: 12
     spacing: 6
 
     Text {
       Layout.fillWidth: true
+      Layout.preferredHeight: 28
       text: Lua.tr("ol_bp_assign_tip")
       color: "#D2B66B"
       font.pixelSize: 17
@@ -53,10 +64,11 @@ GraphicsBox {
     // 本方座次分配栏：依次显示每个座位已分到的武将
     RowLayout {
       Layout.fillWidth: true
+      Layout.preferredHeight: 70
       spacing: 8
       Repeater {
         model: root.state.seats ?? []
-        Rectangle {
+        delegate: Rectangle {
           required property var modelData
           required property int index
           Layout.fillWidth: true
@@ -84,22 +96,52 @@ GraphicsBox {
       }
     }
 
-    // 私域池：点击即分配给当前座位
-    Grid {
+    // 私域池：点击即分配给当前座位；Item 包裹 + scale 自适应
+    Item {
+      id: gridArea
       Layout.fillWidth: true
       Layout.fillHeight: true
-      columns: Math.max(6, Math.floor(width / 96))
-      spacing: 4
-      Repeater {
-        model: root.state.pool ?? []
-        GeneralCardItem {
-          required property string modelData
-          width: 88
-          height: 120
-          dataModel: Ltk.createGeneralCardModel(modelData)
-          selectable: true
-          onClicked: root.act(modelData)
-          onRightClicked: root.parent.showInfoPopup(Qt.createComponent("LunarLtk.Pages.InfoPopups", "GeneralDetail"), { generals: [modelData] });
+
+      Rectangle {
+        anchors.fill: parent
+        radius: 10
+        color: "#33000000"
+        border.width: 1
+        border.color: "#66C9A063"
+      }
+
+      Grid {
+        id: generalGrid
+        anchors.fill: parent
+        anchors.margins: 4
+        columns: Math.max(1, Math.ceil((root.state.pool ?? []).length / Math.max(1, Math.round(Math.sqrt((root.state.pool ?? []).length * 0.62)))))
+        columnSpacing: 0
+        rowSpacing: 0
+        property int rows: Math.max(1, Math.round(Math.sqrt((root.state.pool ?? []).length * 0.62)))
+
+        Repeater {
+          model: root.state.pool ?? []
+          delegate: Item {
+            required property string modelData
+            required property int index
+            width: generalGrid.width / generalGrid.columns
+            height: generalGrid.height / generalGrid.rows
+
+            GeneralCardItem {
+              id: card
+              anchors.centerIn: parent
+              width: 93
+              height: 130
+              dataModel: Ltk.createGeneralCardModel(modelData)
+              selectable: true
+              scale: Math.min(parent.width / 93, parent.height / 130)
+              transformOrigin: Item.Center
+
+              onClicked: root.act(modelData)
+              onRightClicked: root.roomScene.showInfoPopup(
+                Qt.createComponent("LunarLtk.Pages.InfoPopups", "GeneralDetail"), { generals: [modelData] });
+            }
+          }
         }
       }
     }
@@ -107,6 +149,8 @@ GraphicsBox {
 
   function loadData(data) {
     const d = normalizePayload(data);
+    root.x = 0;
+    root.y = 0;
     if (!d) return;
     if (d.state) root.state = d.state;
   }

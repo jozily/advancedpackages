@@ -19,6 +19,19 @@ local BloodMode = require "packages.bloodybattle.pkg.gamemodes.hx__3v3_mode"
 -- 确保规则技能已注册（mode.rule 按名引用）
 require "packages.advancedpackages.ol__bp_rule"
 
+-- 房间设置直读（settings 可能在 _mode/_game/顶层任一处，与血战 rawSetting 同源）
+local function bpSetting(room, key)
+  local t = type(room) == "table" and room.settings or nil
+  if type(t) ~= "table" then return nil end
+  if type(t._mode) == "table" and t._mode[key] ~= nil then return t._mode[key] end
+  if type(t._game) == "table" and t._game[key] ~= nil then return t._game[key] end
+  return t[key]
+end
+
+-- ComboRow 存翻译 key；映射到算法数值
+local POOL_KEYS = { bp_pool_30 = 30, bp_pool_36 = 36, bp_pool_40 = 40 }
+local BAN_KEYS = { bp_ban_plus2 = 2, bp_ban_plus4 = 4 }
+
 local bp_getLogic = function()
   -- 继承血战逻辑类：assignRoles（含选择队伍/统帅模式/票选主帅）、
   -- broadcastGeneral、attachSkillToPlayers 等直接复用；只覆写需要的部分。
@@ -124,7 +137,16 @@ local bp_getLogic = function()
       -- 让对局能继续（座次/分队按实际人数裁剪），避免因建房人数误设导致开局即结束。
       local fallback = n <= 4 and 4 or (n <= 6 and 6 or 8)
       cfg = BP.getConfig(fallback)
+      n = fallback
       if fk and fk.qInfo then fk.qInfo("[BP-diag] cfg fallback -> " .. tostring(fallback)) end
+    end
+
+    -- 房间设置：公共池大小和禁将强度（仅允许调大 / 每方各多禁）
+    local chosenPool = POOL_KEYS[bpSetting(room, "bpPoolSize")]
+    local poolSize = BP.poolSizeFor(n, chosenPool)
+    local banExtra = BAN_KEYS[bpSetting(room, "bpBanLevel")] or 0
+    if fk and fk.qInfo then
+      fk.qInfo("[BP-diag] settings poolSize=" .. tostring(poolSize) .. " banExtra=" .. tostring(banExtra))
     end
 
     -- 1) 抽公共池
@@ -132,14 +154,14 @@ local bp_getLogic = function()
     -- 不能再套 Util.NameMapper（实现为 return e.name），否则字符串取 .name 得到 nil，
     -- table.map 产出全 nil 数组，#available 为 0，整个公共池为空。
     local available = room.general_pile
-    local pool = BP.drawPool(available, cfg.pool, function(m) return room:random(m) end)
+    local pool = BP.drawPool(available, poolSize, function(m) return room:random(m) end)
     if fk and fk.qInfo then
-      fk.qInfo("[BP-diag] available=" .. tostring(#available) .. " first=" .. tostring(available[1]) .. " pool=" .. tostring(#pool) .. " need=" .. tostring(cfg.pool))
+      fk.qInfo("[BP-diag] available=" .. tostring(#available) .. " first=" .. tostring(available[1]) .. " pool=" .. tostring(#pool) .. " need=" .. tostring(poolSize))
     end
     -- 将池不足（如全局禁将禁掉过多）时不再直接平局解散，用现有将池继续；
     -- 后续 ban/pick 步骤自带空池保护，不会越界。
     -- 保留提示，但不阻断对局。
-    if #pool < cfg.pool then
+    if #pool < poolSize then
       room:sendLog { type = "#NoGeneralDraw", toast = true }
     end
     if #pool == 0 then
@@ -150,14 +172,14 @@ local bp_getLogic = function()
       for name, _ in pairs(Fk.generals) do
         table.insert(all, name)
       end
-      pool = BP.drawPool(all, cfg.pool, function(m) return room:random(m) end)
+      pool = BP.drawPool(all, poolSize, function(m) return room:random(m) end)
       if fk and fk.qInfo then fk.qInfo("[BP-diag] pool rebuilt -> " .. tostring(#pool)) end
     end
 
     -- 2) 每局随机决定先后手：先手方先 Pick，后手方先 Ban
     local firstSide = room:random(2) == 1 and "warm" or "cool"
     local secondSide = BP.other(firstSide)
-    local banSteps = BP.banSteps(n, secondSide)
+    local banSteps = BP.banStepsEx(n, secondSide, banExtra)
     local pickSteps = BP.pickSteps(n, firstSide)
     -- 逐玩家轮流：把阵营序列分配给具体玩家（按座次轮转），每步精确到一个 pid。
     local banTurns = BP.playerTurns(banSteps, room.players, firstSide)
@@ -185,7 +207,8 @@ local bp_getLogic = function()
       secondSide = secondSide,
       onstage = cfg.onstage,
       configName = cfg.name,
-      poolSize = cfg.pool,
+      poolSize = poolSize,
+      banExtra = banExtra,
       pickNum = cfg.pick,
       message = "",
       messageTo = 0,
@@ -387,6 +410,43 @@ bp_mode.ui_settings = {
       title = "Luck Card Times",
       from = 0, to = 999,
     },
+    -- 公共池大小：仅允许调大（选 30/36/40，低于该人数默认值时仍用默认值）
+    W.ComboRow {
+      _settingsKey = "bpPoolSize",
+      title = "bp_settings_pool_size",
+      model = {
+        "bp_pool_default",
+        "bp_pool_30",
+        "bp_pool_36",
+        "bp_pool_40",
+      },
+      value = function(settings)
+        local game = settings and settings._game or {}
+        local modeCfg = settings and settings._mode or {}
+        local v = modeCfg.bpPoolSize
+        if v == nil then v = game.bpPoolSize end
+        if v == "bp_pool_30" or v == "bp_pool_36" or v == "bp_pool_40" then return v end
+        return "bp_pool_default"
+      end,
+    },
+    -- 禁将强度：正常 / 双方各多禁两个 / 双方各多禁四个
+    W.ComboRow {
+      _settingsKey = "bpBanLevel",
+      title = "bp_settings_ban_level",
+      model = {
+        "bp_ban_normal",
+        "bp_ban_plus2",
+        "bp_ban_plus4",
+      },
+      value = function(settings)
+        local game = settings and settings._game or {}
+        local modeCfg = settings and settings._mode or {}
+        local v = modeCfg.bpBanLevel
+        if v == nil then v = game.bpBanLevel end
+        if v == "bp_ban_plus2" or v == "bp_ban_plus4" then return v end
+        return "bp_ban_normal"
+      end,
+    },
   },
   W.PreferenceGroup {
     title = "bp_competition_match",
@@ -410,6 +470,15 @@ Fk:loadTranslationTable {
   [":bp__competition_mode"] = "公共池禁用与选将模式：全员共享将池，先后手随机，后手先禁、先手先选，主帅按座次分配首发。2v2/3v3/4v4。",
   ["bp_competition_base"] = "基础设置（出牌时长在建房面板调整）",
   ["bp_competition_match"] = "对局设置（沿用血战）",
+  ["bp_settings_pool_size"] = "公共池大小（仅可调大）",
+  ["bp_pool_default"] = "按人数默认",
+  ["bp_pool_30"] = "30 张",
+  ["bp_pool_36"] = "36 张",
+  ["bp_pool_40"] = "40 张",
+  ["bp_settings_ban_level"] = "禁将强度",
+  ["bp_ban_normal"] = "正常",
+  ["bp_ban_plus2"] = "双方各多禁 2 个",
+  ["bp_ban_plus4"] = "双方各多禁 4 个",
   -- 统帅模式/选择队伍/票选主帅 三项的标题与帮助沿用血战包内已注册的翻译，
   -- 不在本模式重复定义，以免全局覆盖血战面板的措辞。
   ["ol_bp_select"] = "公共池禁用与选将",
