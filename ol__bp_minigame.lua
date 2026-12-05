@@ -24,14 +24,29 @@ local function broadcast(room, state)
   -- 逐控制器下发：controlledIds 是该真人操控的所有席位，客户端据此判断
   -- 「当前 turnId 是否由我操控」（一控多时 turnId 可能是被操控的电脑席位 id）。
   -- 同一控制器的席位共用一份 data，只通知一次，避免重复刷新。
+  -- 关键：Lua 数组传 QML 后 .some/.includes/.length 不可靠，服务端另下发
+  -- isMyTurn 标量，QML 只读标量决定按钮/卡片是否可点。
   local seen = {}
   for _, p in ipairs(room.players) do
     local ctrl = p.serverplayer or p
     if not seen[ctrl] then
       seen[ctrl] = true
+      local turnId = turn and turn.pid or -1
+      local isMyTurn = state.phase ~= "done" and
+        BP.controlsPlayer(room.players, p, turnId) and turn.pid == turnId
+      -- 禁用/已选集合拼成以逗号分隔的字符串下发：QML 里对 Lua 数组取方法不可靠，
+      -- 但字符串 indexOf 稳定，用于在完整池上叠加「已禁用 / 已选」字样。
+      local bannedSet = "," .. table.concat(state.banned or {}, ",") .. ","
+      local pickedAll = {}
+      for _, g in ipairs(state.picked and state.picked.warm or {}) do pickedAll[#pickedAll + 1] = g end
+      for _, g in ipairs(state.picked and state.picked.cool or {}) do pickedAll[#pickedAll + 1] = g end
+      local pickedSet = "," .. table.concat(pickedAll, ",") .. ","
       local data = { "state", {
         phase = state.phase,
         pool = state.pool,
+        displayPool = state.displayPool or state.pool,
+        bannedSet = bannedSet,
+        pickedSet = pickedSet,
         banSteps = state.banSteps,
         pickSteps = state.pickSteps,
         turns = state.turns,
@@ -46,8 +61,9 @@ local function broadcast(room, state)
         poolSize = state.poolSize,
         pickNum = state.pickNum,
         configName = state.configName,
-        -- turnId 精确到席位；客户端用 controlledIds 判断能否操作
-        turnId = turn and turn.pid or -1,
+        -- turnId 精确到席位；客户端能否操作读 isMyTurn 标量
+        turnId = turnId,
+        isMyTurn = isMyTurn,
         turnSide = turn and turn.side or "",
         turnSeat = turn and turn.seat or 0,
         -- 当前步是 ban 还是 pick：直接下发，避免客户端对 Lua 数组取 .length 失效

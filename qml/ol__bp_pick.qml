@@ -29,6 +29,11 @@ GraphicsBox {
   property int turnSeat: 0
   property string turnPhase: "ban"
   property bool myTurn: false
+  // 服务端下发的"当前步是否由我操控"标量。Lua 数组的 .some/.includes 在 QML 不可靠，
+  // 一律以该标量为准；controlledIds 仅用于其它次要展示。
+  property bool serverMyTurn: false
+  property string bannedSet: ""
+  property string pickedSet: ""
   property int timeoutSec: 20
   property int remain: 20
   property string phaseText: ""
@@ -72,7 +77,16 @@ GraphicsBox {
   // 当前 turnId 是否由我操控（官方 2v2_bp.qml controlsPlayer 范式）：
   // 一控多时 turnId 可能是被操控的电脑席位 id（负数），不能用 turnId === selfId 或 turnId > 0。
   function controlsPlayer(pid) {
-    return root.controlledIds.some(function(id) { return Number(id) === Number(pid); });
+    // 不用 .some/.includes：Lua table 转成的数组在 QML 里这些方法不可靠。
+    // 用下标循环取元素再 Number 比较，稳。
+    const ids = root.controlledIds;
+    if (!ids) return false;
+    for (let i = 0; i < 64; i++) {
+      const v = ids[i];
+      if (v === undefined || v === null) break;
+      if (Number(v) === Number(pid)) return true;
+    }
+    return false;
   }
 
   function computeTurn(st) {
@@ -82,7 +96,8 @@ GraphicsBox {
     // 服务端直接下发当前步的 ban/pick；不要对 Lua 数组取 .length（QML 里不可靠）
     root.turnPhase = st.turnPhase ?? "ban";
     root.timeoutSec = st.timeout ?? 20;
-    root.myTurn = controlsPlayer(root.turnId) && (st.phase ?? "") !== "done";
+    // 以服务端标量为准，彻底绕开 QML 里不可靠的数组方法
+    root.myTurn = root.serverMyTurn && (st.phase ?? "") !== "done";
     const isBan = root.turnPhase === "ban";
     if ((st.phase ?? "") === "done") {
       root.phaseText = Lua.tr("ol_bp_done");
@@ -93,9 +108,18 @@ GraphicsBox {
     }
   }
 
+  // 禁用/已选判定：服务端下发逗号分隔字符串，用 indexOf 稳定判断
+  function isBanned(g) {
+    return !!(root.bannedSet && root.bannedSet.indexOf("," + g + ",") >= 0);
+  }
+  function isPicked(g) {
+    return !!(root.pickedSet && root.pickedSet.indexOf("," + g + ",") >= 0);
+  }
+  function isUnavailable(g) { return isBanned(g) || isPicked(g); }
+
   // 选中/取消只在本地，不提交；确认才发请求
   function toggleSelect(g) {
-    if (!root.myTurn) return;
+    if (!root.myTurn || root.isUnavailable(g)) return;
     root.selectedGeneral = (root.selectedGeneral === g) ? "" : g;
   }
   function confirmSelect() {
@@ -274,17 +298,18 @@ GraphicsBox {
         id: generalGrid
         anchors.fill: parent
         anchors.margins: 4
-        columns: root.calcCols((root.state.pool ?? []).length)
+        columns: root.calcCols((root.state.displayPool ?? root.state.pool ?? []).length)
         columnSpacing: 0
         rowSpacing: 0
 
         Repeater {
-          model: root.state.pool ?? []
+          // 用完整池显示：被禁/已选的将仍在，叠加字样后不可点
+          model: root.state.displayPool ?? root.state.pool ?? []
           delegate: Item {
             required property string modelData
             required property int index
             width: generalGrid.width / generalGrid.columns
-            height: generalGrid.height / root.calcRows((root.state.pool ?? []).length)
+            height: generalGrid.height / root.calcRows((root.state.displayPool ?? root.state.pool ?? []).length)
 
             GeneralCardItem {
               id: card
@@ -292,9 +317,26 @@ GraphicsBox {
               width: 93
               height: 130
               dataModel: Ltk.createGeneralCardModel(modelData)
-              selectable: root.myTurn
+              selectable: root.myTurn && !root.isUnavailable(modelData)
               scale: Math.min(parent.width / 93, parent.height / 130)
               transformOrigin: Item.Center
+
+              // 禁用/已选遮罩 + 字样
+              Rectangle {
+                anchors.fill: parent
+                color: "#CC1A1A1A"
+                visible: root.isUnavailable(modelData)
+                z: 5
+                Text {
+                  anchors.centerIn: parent
+                  text: root.isBanned(modelData) ? Lua.tr("ol_bp_banned") : Lua.tr("ol_bp_picked")
+                  color: root.isBanned(modelData) ? "#FF9A9A" : "#E3C97A"
+                  font.pixelSize: 16
+                  font.bold: true
+                  style: Text.Outline
+                  styleColor: "black"
+                }
+              }
 
               // 选中高亮框（本地选中，未提交）
               Rectangle {
@@ -340,8 +382,16 @@ GraphicsBox {
     // selfId 优先用服务端下发值（弹窗上下文 Self.id 不可靠）
     root.selfId = d && d.selfId !== undefined ? Number(d.selfId) : Number(Cpp.self.id);
     root.controlledIds = d && d.controlledIds ? d.controlledIds : [root.selfId];
+    // isMyTurn 标量：初始数据在 d 顶层
+    root.serverMyTurn = !!(d && d.isMyTurn !== undefined ? d.isMyTurn
+      : (d && d.state && d.state.isMyTurn !== undefined ? d.state.isMyTurn : false));
     if (!d) return;
-    if (d.state) { root.state = d.state; computeTurn(root.state); }
+    if (d.state) {
+      root.state = d.state;
+      root.bannedSet = d.state.bannedSet ?? "";
+      root.pickedSet = d.state.pickedSet ?? "";
+      computeTurn(root.state);
+    }
     root.restartCountdown();
   }
 
@@ -353,6 +403,10 @@ GraphicsBox {
       if (!st) return;
       root.state = st;
       if (st.controlledIds) root.controlledIds = st.controlledIds;
+      // isMyTurn 标量：每步广播在 st 里
+      if (st.isMyTurn !== undefined) root.serverMyTurn = !!st.isMyTurn;
+      root.bannedSet = st.bannedSet ?? "";
+      root.pickedSet = st.pickedSet ?? "";
       root.selectedGeneral = "";   // 每步重置选中
       computeTurn(st);
       root.restartCountdown();

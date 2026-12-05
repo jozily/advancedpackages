@@ -208,6 +208,9 @@ local bp_getLogic = function()
     local state = {
       phase = "ban",
       pool = pool,
+      -- displayPool 是完整武将池快照（ban/pick 都不删它），供客户端显示
+      -- 被禁/已选武将并叠加「已禁用」字样；pool 仍是可选池，逻辑不变。
+      displayPool = table.simpleClone(pool),
       banSteps = banSteps,
       pickSteps = pickSteps,
       turns = turns,
@@ -281,9 +284,11 @@ local bp_getLogic = function()
     for _, pp in ipairs(room.players) do
       -- selfId 由服务端下发（客户端 Self.id 在弹窗上下文不可靠）
       -- controlledIds：该真人操控的所有席位（一控多时 turnId 可能是被操控的电脑席位）
+      -- 同 broadcast：QML 不能对 Lua 数组取方法，另发 isMyTurn 标量
       dataTable[pp.id] = {
         state = state, mode = "bp", turnId = firstTurnId, selfId = pp.id,
         controlledIds = BP.controlledIds(room.players, pp),
+        isMyTurn = BP.controlsPlayer(room.players, pp, firstTurnId),
       }
     end
     room:askToMiniGame(room.players, {
@@ -549,6 +554,7 @@ Fk:loadTranslationTable {
   ["ol_bp_pick_turn"] = "%1 选择武将",
   ["ol_bp_done"] = "选将完成",
   ["ol_bp_banned"] = "已禁用",
+  ["ol_bp_picked"] = "已选",
   ["ol_bp_warm_picked"] = "暖方已选",
   ["ol_bp_cool_picked"] = "冷方已选",
   ["cool_side"] = "冷色方",
