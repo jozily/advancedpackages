@@ -8048,4 +8048,40 @@ return false
 
 end)
 
+
+-- ============================================================
+-- BP竞技模式（独立注册，降级容错；失败不影响其他模块）
+-- 依赖文件均为独立 .lua，走引擎 require（与血战 addGameMode 同构）。
+-- 服务端可用；客户端无 package 时整体 pcall 失败，仅本模式不显示。
+-- 注册内容：规则技能 skeleton + 两个 miniGame + 游戏模式。
+-- ============================================================
+ok, v = pcall(function()
+  -- 1) 规则技能 #ol__bp_rule&（作为 skeleton 注册进 Fk.skills）
+  local bpRule = require "packages.advancedpackages.ol__bp_rule"
+  local rulePack = Package:new("bp_competition_rule", Package.SpecialPack)
+  if bpRule then
+    bpRule.file_path = "./packages/advancedpackages/ol__bp_rule.lua"
+    rulePack:loadSkillSkels({ bpRule })
+    packs[#packs + 1] = rulePack
+  end
+
+  -- 2) 两个 miniGame 交互协议（内部 Fk:addMiniGame 注册）
+  require "packages.advancedpackages.ol__bp_minigame"
+  require "packages.advancedpackages.ol__bp_assign_minigame"
+
+  -- 3) 游戏模式本体
+  local bpMode = require "packages.advancedpackages.bp__competition_mode"
+  local modePack = Package:new("bp_competition_mode_pack", Package.SpecialPack)
+  modePack:addGameMode(bpMode)
+  packs[#packs + 1] = modePack
+
+  return true
+end)
+if not ok then
+  -- 只记录，不阻断包加载
+  pcall(function()
+    if Fk and Fk.qWarning then Fk.qWarning("[BP竞技] 注册失败: " .. tostring(v)) end
+  end)
+end
+
 return packs

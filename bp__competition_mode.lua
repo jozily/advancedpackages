@@ -1,0 +1,364 @@
+-- BP竞技：完全独立注册的游戏模式（不是血战 3v3 的开关）
+-- 房间设置独立：基础三项（出牌时长走建房全局项、选将时长、手气卡）
+--                + 对局三项（统帅模式、选择队伍、票选主帅）
+-- 规则沿用血战：胜负/换将/计分/牌堆/阵营判定；座次从几种对阵安排随机选一种后固定
+-- 选将改为公共池 Ban/Pick + 主帅按座次分配首发
+--
+-- 依赖（放在 packages/advancedpackages/ 下）：
+--   ol_bp_core.lua                纯规则算法
+--   ol__bp_minigame.lua          Ban/Pick miniGame 协议
+--   ol__bp_assign_minigame.lua   主帅分配 miniGame 协议
+--   ol__bp_rule.lua              模式专用规则技能（注册名为 #ol__bp_rule&）
+--   qml/ol__bp_pick.qml
+--   qml/ol__bp_assign.qml
+-- 血战本体只读引用，不修改：packages/bloodybattle/pkg/gamemodes/hx__3v3_mode.lua
+
+local BP = require "packages.advancedpackages.ol_bp_core"
+local BloodMode = require "packages.bloodybattle.pkg.gamemodes.hx__3v3_mode"
+
+-- 确保规则技能已注册（mode.rule 按名引用）
+require "packages.advancedpackages.ol__bp_rule"
+
+local bp_getLogic = function()
+  -- 继承血战逻辑类：assignRoles（含选择队伍/统帅模式/票选主帅）、
+  -- broadcastGeneral、attachSkillToPlayers 等直接复用；只覆写需要的部分。
+  local logic = BloodMode.logic():subclass("bp__competition_logic")
+
+  local function isCool(p) return p.role:startsWith("cool") end
+  local function sideOf(players, cool)
+    local out = {}
+    for _, p in ipairs(players) do
+      if isCool(p) == cool then table.insert(out, p) end
+    end
+    return out
+  end
+
+  -- 覆写座次：主帅位置从几种对阵座次安排里随机选一种，选定后本局固定。
+  -- 票选开时血战 assignRoles 已把当选者换成主帅并调整 players 顺序，
+  -- 这里的 p 即是该主帅所在位置；没开票选时先 shuffle 再按角色表分座，
+  -- 被分到 marshal 角色的玩家即为主帅。
+  function logic:adjustSeats()
+    local room = self.room
+    local n = #room.players
+    local p = 1
+    local role = (room:getSettings("3v3competition") or n == 8) and "cool_marshal" or "warm_marshal"
+    for i = 1, n do
+      if room.players[i].role == role then
+        p = i
+        break
+      end
+    end
+
+    -- 4 人局（2v2，真 4 人）：血战原生只给 6/8 人座次表，这里单独给 4 人安排
+    if n == 4 then
+      local marshal = room.players[p]
+      local otherMarshal = role == "warm_marshal" and "cool_marshal" or "warm_marshal"
+      local other = table.filter(room.players, function(pr) return pr.role == otherMarshal end)[1] or room.players[1]
+      local vanguards = table.filter(room.players, function(pr) return pr.role:endsWith("vanguard") end)
+      room:shuffleTable(vanguards)
+      local v1, v2 = vanguards[1], vanguards[2]
+      local circles = {
+        { marshal, v1, other, v2 },
+        { marshal, other, v1, v2 },
+        { marshal, v1, v2, other },
+        { marshal, v2, other, v1 },
+      }
+      local player_circle = room:tableRandomPick(circles)
+      local circleData = {}
+      for _, t in ipairs(player_circle) do
+        table.insert(circleData, t.role:startsWith("cool") and "1" or "2")
+      end
+      room:setBanner("hx_bloodybattle_circleData", table.concat(circleData))
+      room:arrangeSeats(player_circle)
+      return
+    end
+
+    -- 6/8 人：沿用血战的几种对阵座次，改成总是随机选一种（不再依赖随机座位开关）
+    local cools = table.filter(room.players, function(pr) return pr.role:startsWith("cool") and pr.role ~= role end)
+    local warms = table.filter(room.players, function(pr) return pr.role:startsWith("warm") and pr.role ~= role end)
+    room:shuffleTable(cools)
+    room:shuffleTable(warms)
+    local player_circles = { -- 主反+ 反忠忠反/反忠反忠/忠忠反反/忠反反忠
+      { room.players[p], cools[1], cools[2], warms[1], warms[2], cools[3] },
+      { room.players[p], cools[1], cools[2], warms[1], cools[3], warms[2] },
+      { room.players[p], cools[1], warms[1], warms[2], cools[2], cools[3] },
+      { room.players[p], cools[1], warms[1], cools[2], cools[3], warms[2] },
+    }
+    if n == 8 then -- 冷暖位置互换的几套安排
+      player_circles = {
+        { room.players[p], warms[1], warms[2], cools[1], cools[2], warms[3] },
+        { room.players[p], warms[1], warms[2], cools[1], warms[3], cools[2] },
+        { room.players[p], warms[1], cools[1], warms[2], cools[2], warms[3] },
+        { room.players[p], warms[1], cools[1], warms[2], warms[3], cools[2] },
+      }
+      for i = 1, #player_circles do
+        if i == 1 or i == 4 then
+          table.insert(player_circles[i], warms[4])
+          table.insert(player_circles[i], cools[3])
+        else
+          table.insert(player_circles[i], cools[3])
+          table.insert(player_circles[i], warms[4])
+        end
+      end
+      table.insert(player_circles, { room.players[p], warms[1], warms[2], cools[1], warms[3], cools[2], warms[4], cools[3] })
+    end
+    local player_circle = room:tableRandomPick(player_circles)
+    local circleData = {}
+    for _, t in ipairs(player_circle) do
+      table.insert(circleData, t.role:startsWith("cool") and "1" or "2")
+    end
+    room:setBanner("hx_bloodybattle_circleData", table.concat(circleData))
+    room:arrangeSeats(player_circle)
+  end
+
+  -- 覆写选将：公共池 → Ban → 蛇形 Pick → 暗扣首发 → 主帅按座次分配 → 写入双方备选池
+  function logic:chooseGenerals()
+    local room = self.room
+    local n = #room.players
+    local cfg = BP.getConfig(n)
+    if not cfg then
+      room:sendLog { type = "#OLBP 仅支持 2v2/3v3/4v4", toast = true }
+      room:gameOver("")
+      return
+    end
+
+    -- 1) 抽公共池
+    local available = table.map(room.general_pile, Util.NameMapper)
+    local pool = BP.drawPool(available, cfg.pool, function(m) return room:random(m) end)
+    if #pool < cfg.pool then
+      room:sendLog { type = "#NoGeneralDraw", toast = true }
+      room:gameOver("")
+      return
+    end
+
+    -- 2) 每局随机决定先后手：先手方先 Pick，后手方先 Ban
+    local firstSide = room:random(2) == 1 and "warm" or "cool"
+    local secondSide = BP.other(firstSide)
+    local banSteps = BP.banSteps(n, secondSide)
+    local pickSteps = BP.pickSteps(n, firstSide)
+
+    -- 3) 共享 state 存入 tag
+    local state = {
+      phase = "ban",
+      pool = pool,
+      banSteps = banSteps,
+      pickSteps = pickSteps,
+      step = 1,
+      banned = {},
+      picked = { warm = {}, cool = {} },
+      firstSide = firstSide,
+      secondSide = secondSide,
+      onstage = cfg.onstage,
+      configName = cfg.name,
+      poolSize = cfg.pool,
+      pickNum = cfg.pick,
+      message = "",
+      messageTo = 0,
+      players = table.map(room.players, function(pp)
+        return {
+          id = pp.id,
+          role = pp.role,
+          screenName = pp._splayer and pp._splayer:getScreenName() or tostring(pp.id),
+        }
+      end),
+    }
+    room:setTag("ol_bp_state", state)
+
+    -- 4) Ban/Pick miniGame
+    local dataTable = {}
+    for _, pp in ipairs(room.players) do
+      dataTable[pp.id] = { state = state, mode = "bp" }
+    end
+    room:askToMiniGame(room.players, {
+      skill_name = "ol_bp_select",
+      game_type = "ol__bp_pick",
+      data_table = dataTable,
+      timeout = room:getSettings("generalTimeout") or room.timeout,
+    })
+
+    -- 5) 超时兜底：未走完的步骤随机补齐
+    state = room:getTag("ol_bp_state") or state
+    local function currentSide()
+      if state.step <= #state.banSteps then
+        return state.banSteps[state.step]
+      elseif state.step <= #state.banSteps + #state.pickSteps then
+        return state.pickSteps[state.step - #state.banSteps]
+      end
+      return nil
+    end
+    while currentSide() do
+      if #state.pool == 0 then break end
+      local side = currentSide()
+      local g = table.remove(state.pool, room:random(#state.pool))
+      if state.step <= #state.banSteps then
+        table.insert(state.banned, g)
+      else
+        table.insert(state.picked[side], g)
+      end
+      state.step = state.step + 1
+    end
+
+    -- 6) 主帅按座次分配首发（串行：先 cool 后 warm）
+    local generalsData = {}
+    local function markData(g, team, pid, ontype, intype, order, seat)
+      generalsData[g] = generalsData[g] or {}
+      generalsData[g].team = team
+      if pid then generalsData[g].pid = pid end
+      if ontype then generalsData[g].ontype = ontype end
+      if intype then generalsData[g].intype = intype end
+      if order then generalsData[g].order = order end
+      if seat then generalsData[g].seat = seat end
+    end
+
+    local coolPlayers = sideOf(room.players, true)
+    local warmPlayers = sideOf(room.players, false)
+    local coolPool, warmPool = {}, {}
+    local starters = { cool = {}, warm = {} }
+
+    local function assignSide(players, side, poolOut)
+      local picked = table.simpleClone(state.picked[side])
+      local marshal = table.filter(players, function(pp) return pp.role == side .. "_marshal" end)[1]
+      if not marshal then
+        for i, g in ipairs(picked) do
+          if i <= state.onstage then
+            starters[side][players[i].id] = g
+          else
+            table.insert(poolOut, g)
+          end
+        end
+        return
+      end
+      local ordered = table.simpleClone(players)
+      table.sort(ordered, function(a, b) return a.seat < b.seat end)
+      local seats = table.map(ordered, function(pp)
+        return {
+          id = pp.id,
+          seat = pp.seat,
+          screenName = pp._splayer and pp._splayer:getScreenName() or tostring(pp.id),
+          general = "",
+        }
+      end)
+      room:setTag("ol_bp_assign_state", {
+        marshalId = marshal.id,
+        pool = picked,
+        seats = seats,
+        nextIndex = 1,
+        onstage = state.onstage,
+      })
+      room:askToMiniGame({ marshal }, {
+        skill_name = "ol_bp_assign",
+        game_type = "ol__bp_assign",
+        data_table = { [marshal.id] = { state = room:getTag("ol_bp_assign_state") } },
+        timeout = room:getSettings("generalTimeout") or room.timeout,
+      })
+      local as = room:getTag("ol_bp_assign_state")
+      for _, sd in ipairs(as.seats) do
+        if sd.general and sd.general ~= "" then
+          starters[side][sd.id] = sd.general
+        end
+      end
+      for _, g in ipairs(as.pool) do
+        table.insert(poolOut, g)
+      end
+    end
+
+    assignSide(coolPlayers, "cool", coolPool)
+    assignSide(warmPlayers, "warm", warmPool)
+
+    for _, side in ipairs({ "cool", "warm" }) do
+      for pid, g in pairs(starters[side]) do
+        local owner = room:getPlayerById(pid)
+        markData(g, side, pid, 1, 1, 1, owner.seat)
+        room:prepareGeneral(owner, g)
+      end
+    end
+    for _, g in ipairs(coolPool) do markData(g, "cool", nil, 2, 2) end
+    for _, g in ipairs(warmPool) do markData(g, "warm", nil, 2, 2) end
+
+    -- 备选池写 private banner（胜负判定读这里；新模式无比赛规则开关）
+    local coolIds = table.map(coolPlayers, function(pp) return pp.id end)
+    local warmIds = table.map(warmPlayers, function(pp) return pp.id end)
+    room:setBanner("@[private]&hx__cool_generals", { value = coolPool, players = coolIds })
+    room:setBanner("@[private]&hx__warm_generals", { value = warmPool, players = warmIds })
+
+    -- 7) 选势力（沿用血战明将逻辑）
+    room:askToChooseKingdom(room.players)
+    for _, pp in ipairs(room.players) do
+      room:broadcastProperty(pp, "general")
+      room:broadcastProperty(pp, "deputyGeneral")
+    end
+    room:setBanner("hx_bloodybattle_generalsData", generalsData)
+  end
+
+  return logic
+end
+
+-- 模式注册：胜负/牌堆/阵营/投降沿用血战
+local bp_mode = fk.CreateGameMode {
+  name = "bp__competition_mode",
+  playerNums = { 4, 6, 8 },
+  logic = bp_getLogic,
+  rule = "#ol__bp_rule&",
+  feasible = function(self, settings)
+    local n = settings.playerNum
+    return n == 4 or n == 6 or n == 8
+  end,
+  surrender_func = BloodMode.surrenderFunc,
+  friend_enemy_judge = BloodMode.friendEnemyJudge,
+  winner_getter = BloodMode.getWinner,
+  build_draw_pile = BloodMode.buildDrawPile,
+  get_adjusted = BloodMode.getAdjustedProperty,
+}
+
+local W = require "ui_emu.preferences"
+bp_mode.ui_settings = {
+  W.PreferenceGroup {
+    title = "bp_competition_base",
+    W.SpinRow {
+      _settingsKey = "generalTimeout",
+      title = "Choose General timeout",
+      from = 10, to = 60,
+    },
+    W.SpinRow {
+      _settingsKey = "luckTime",
+      title = "Luck Card Times",
+      from = 0, to = 999,
+    },
+  },
+  W.PreferenceGroup {
+    title = "bp_competition_match",
+    W.SwitchRow {
+      _settingsKey = "changeto1v1",
+      title = "hx_settings_change_to_1v1_title",
+    },
+    W.SwitchRow {
+      _settingsKey = "3v3choosebuddy",
+      title = "hx_settings_3v3_choose_buddy_title",
+    },
+    W.SwitchRow {
+      _settingsKey = "3v3lordchange",
+      title = "hx_settings_3v3_lord_change_title",
+    },
+  },
+}
+
+Fk:loadTranslationTable {
+  ["bp__competition_mode"] = "BP竞技",
+  [":bp__competition_mode"] = "公共池禁用与选将模式：全员共享将池，先后手随机，后手先禁、先手先选，主帅按座次分配首发。2v2/3v3/4v4。",
+  ["bp_competition_base"] = "基础设置（出牌时长在建房面板调整）",
+  ["bp_competition_match"] = "对局设置（沿用血战）",
+  -- 统帅模式/选择队伍/票选主帅 三项的标题与帮助沿用血战包内已注册的翻译，
+  -- 不在本模式重复定义，以免全局覆盖血战面板的措辞。
+  ["ol_bp_select"] = "公共池禁用与选将",
+  ["ol__bp_pick"] = "公共池禁用与选将",
+  ["ol_bp_ban_turn"] = "%1 禁用武将",
+  ["ol_bp_pick_turn"] = "%1 选择武将",
+  ["ol_bp_done"] = "选将完成",
+  ["ol_bp_banned"] = "已禁用",
+  ["ol_bp_warm_picked"] = "暖方已选",
+  ["ol_bp_cool_picked"] = "冷方已选",
+  ["ol_bp_assign_tip"] = "请按己方座次顺序，为每名队员依次选择首发武将",
+  ["ol_bp_assign_wait"] = "待分配",
+}
+
+return bp_mode
