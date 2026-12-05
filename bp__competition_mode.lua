@@ -30,7 +30,8 @@ end
 
 -- ComboRow 存翻译 key；映射到算法数值
 local POOL_KEYS = { bp_pool_30 = 30, bp_pool_36 = 36, bp_pool_40 = 40 }
-local BAN_KEYS = { bp_ban_plus2 = 2, bp_ban_plus4 = 4 }
+-- 禁将档位直接按数字下拉：每方额外禁 0/1/2/3/4 个
+local BAN_KEYS = { bp_ban_n_0 = 0, bp_ban_n_1 = 1, bp_ban_n_2 = 2, bp_ban_n_3 = 3, bp_ban_n_4 = 4 }
 
 local bp_getLogic = function()
   -- 继承血战逻辑类：assignRoles（含选择队伍/统帅模式/票选主帅）、
@@ -429,22 +430,28 @@ bp_mode.ui_settings = {
         return "bp_pool_default"
       end,
     },
-    -- 禁将强度：正常 / 双方各多禁两个 / 双方各多禁四个
+    -- 禁将数量：直接数字下拉，每方额外禁 0/1/2/3/4 个
     W.ComboRow {
       _settingsKey = "bpBanLevel",
       title = "bp_settings_ban_level",
       model = {
-        "bp_ban_normal",
-        "bp_ban_plus2",
-        "bp_ban_plus4",
+        "bp_ban_n_0",
+        "bp_ban_n_1",
+        "bp_ban_n_2",
+        "bp_ban_n_3",
+        "bp_ban_n_4",
       },
       value = function(settings)
         local game = settings and settings._game or {}
         local modeCfg = settings and settings._mode or {}
         local v = modeCfg.bpBanLevel
         if v == nil then v = game.bpBanLevel end
-        if v == "bp_ban_plus2" or v == "bp_ban_plus4" then return v end
-        return "bp_ban_normal"
+        -- 兼容旧档位键
+        if v == "bp_ban_plus2" then return "bp_ban_n_2" end
+        if v == "bp_ban_plus4" then return "bp_ban_n_4" end
+        if v == "bp_ban_n_0" or v == "bp_ban_n_1" or v == "bp_ban_n_2"
+           or v == "bp_ban_n_3" or v == "bp_ban_n_4" then return v end
+        return "bp_ban_n_0"
       end,
     },
   },
@@ -475,7 +482,12 @@ Fk:loadTranslationTable {
   ["bp_pool_30"] = "30 张",
   ["bp_pool_36"] = "36 张",
   ["bp_pool_40"] = "40 张",
-  ["bp_settings_ban_level"] = "禁将强度",
+  ["bp_settings_ban_level"] = "额外禁将（每方）",
+  ["bp_ban_n_0"] = "0",
+  ["bp_ban_n_1"] = "1",
+  ["bp_ban_n_2"] = "2",
+  ["bp_ban_n_3"] = "3",
+  ["bp_ban_n_4"] = "4",
   ["bp_ban_normal"] = "正常",
   ["bp_ban_plus2"] = "双方各多禁 2 个",
   ["bp_ban_plus4"] = "双方各多禁 4 个",
