@@ -5955,7 +5955,10 @@ local function patchMarks()
             prop = { dialog = false, name = name, cardNames = list,
               armorOn = comp == "armor", comp = comp,
               banInfo = bi, pairInfo = pi,
-              banFlat = bFlat, pairFlat = pFlat },
+              banFlat = bFlat, pairFlat = pFlat,
+              -- 冷/暖方池只是单方备选，不再重复画全局「本局已禁配」入口；
+              -- 总入口仍由计分牌（下方 score mark）用默认 true 显示。
+              showGlobalBars = false },
           }
       end
       if poolListOf(name, value) then
@@ -6018,7 +6021,8 @@ local function patchMarks()
           prop = { dialog = false, name = name, value = value,
             armorOn = comp == "armor", comp = comp,
             banInfo = bi, pairInfo = pi,
-            banFlat = bFlat, pairFlat = pFlat },
+            banFlat = bFlat, pairFlat = pFlat,
+            showGlobalBars = true },
         }
       end
       return origScore(name, value, player)

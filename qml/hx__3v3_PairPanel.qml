@@ -24,6 +24,9 @@ Item {
   property string name
   property var cardNames: []
   property var value            // { 冷方池, 暖方池 } 时为双方栏
+  // 只有计分牌（总入口）显示「本局已禁配」条；冷/暖方池复用本面板时关掉，
+  // 避免同一份全局 banner 在每个池子顶上各画一条。
+  property bool showGlobalBars: true
 
   // 弃置用法（dialog = true）
   property var generals: []     // 待弃置武将，同组的两张相邻
@@ -730,7 +733,7 @@ Item {
 
     // ---- 本局已禁配入口：紧接在「本局已禁用」下方 ----
     Item {
-      visible: !root.dialog && root.pairRows.length > 0
+      visible: root.showGlobalBars && !root.dialog && root.pairRows.length > 0
       Layout.fillWidth: true
       Layout.preferredHeight: visible ? 28 : 0
       Layout.maximumHeight: 28
