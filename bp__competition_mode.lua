@@ -242,15 +242,17 @@ local bp_getLogic = function()
     -- 保证 miniGame 交到客户端的第一步一定是玩家或其操控的电脑席位。
     -- 注意：真人操控的电脑席位 id 虽为负，但控制器在线，绝不能跳过——
     -- 否则玩家一控多时轮到自己操控的席位会被自动禁掉，且禁将页面全灰。
-    local function seatOnline(pid)
-      local p = pid and room:getPlayerById(pid)
-      return p ~= nil and p.serverplayer ~= nil and p.serverplayer:getState() == fk.Player_Online
+    -- needsAutoPlay 的回调收到的是玩家对象，不是 pid；这里不能再调 getPlayerById，
+    -- 否则 assert(type(id) == "number") 会让 BP 选将阶段直接异常结束。
+    local function isOnline(player)
+      return player ~= nil and player.serverplayer ~= nil
+        and player.serverplayer:getState() == fk.Player_Online
     end
     local guard = 0
     while turns[state.step] do
       local t = turns[state.step]
       local seat = t.pid and room:getPlayerById(t.pid)
-      if not BP.needsAutoPlay(seat, seatOnline) then break end
+      if not BP.needsAutoPlay(seat, isOnline) then break end
       guard = guard + 1
       if guard > #turns + 1 then break end
       if #state.pool > 0 then
