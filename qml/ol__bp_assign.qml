@@ -9,22 +9,19 @@ import LunarLtk.Components
 import LunarLtk.Pages.Popups
 import Fk.Components.Common
 
-// BP竞技：主帅按座次分配首发。数组一律独立属性初始化为 []，
-// 避免组件创建时读到 undefined.length 导致布局绑定崩溃。
+// BP竞技：主帅按座次分配首发。布局照官方范式，显式声明 roomScene。
 GraphicsBox {
   id: root
 
   readonly property var roomScene: Ltk.roomScene
 
   property var state: ({})
-  property var pool: []
-  property var seats: []
-  property int nextIndex: 0
   property bool replied: false
 
   movable: false
-  width: roomScene ? roomScene.width : 1280
-  height: roomScene ? roomScene.height : 720
+  // 弹窗尺寸（非全屏）
+  width: Math.min(roomScene.width * 0.92, 1180)
+  height: Math.min(roomScene.height * 0.84, 760)
 
   title.text: Lua.tr("ol__bp_assign")
 
@@ -42,26 +39,9 @@ GraphicsBox {
     }
     return d;
   }
-  function arr(v) { return Array.isArray(v) ? v : []; }
-  function calcRows(n) {
-    const c = Math.max(0, Number(n) || 0);
-    return c <= 0 ? 1 : Math.max(1, Math.round(Math.sqrt(c * 0.62)));
-  }
-  function calcCols(n) {
-    const c = Math.max(0, Number(n) || 0);
-    return c <= 0 ? 1 : Math.max(1, Math.ceil(c / calcRows(c)));
-  }
 
   function act(general) {
     ClientInstance.notifyServer("PushRequest", "updateminiassign," + general);
-  }
-
-  function applyState(st) {
-    if (!st || typeof st !== "object") return;
-    root.state = st;
-    root.pool = arr(st.pool);
-    root.seats = arr(st.seats);
-    root.nextIndex = Number(st.nextIndex ?? 0);
   }
 
   ColumnLayout {
@@ -88,16 +68,16 @@ GraphicsBox {
       Layout.preferredHeight: 70
       spacing: 8
       Repeater {
-        model: root.seats
+        model: root.state.seats ?? []
         delegate: Rectangle {
           required property var modelData
           required property int index
           Layout.fillWidth: true
           height: 60
           radius: 6
-          color: index === root.nextIndex ? "#4A4A2A" : "#2A2A2A"
-          border.width: index === root.nextIndex ? 2 : 1
-          border.color: index === root.nextIndex ? "#D2B66B" : "#555555"
+          color: index === (root.state.nextIndex ?? 0) ? "#4A4A2A" : "#2A2A2A"
+          border.width: index === (root.state.nextIndex ?? 0) ? 2 : 1
+          border.color: index === (root.state.nextIndex ?? 0) ? "#D2B66B" : "#555555"
           Column {
             anchors.centerIn: parent
             spacing: 2
@@ -135,13 +115,13 @@ GraphicsBox {
         id: generalGrid
         anchors.fill: parent
         anchors.margins: 4
-        columns: root.calcCols(root.pool.length)
+        columns: Math.max(1, Math.ceil((root.state.pool ?? []).length / Math.max(1, Math.round(Math.sqrt((root.state.pool ?? []).length * 0.62)))))
         columnSpacing: 0
         rowSpacing: 0
-        property int rows: root.calcRows(root.pool.length)
+        property int rows: Math.max(1, Math.round(Math.sqrt((root.state.pool ?? []).length * 0.62)))
 
         Repeater {
-          model: root.pool
+          model: root.state.pool ?? []
           delegate: Item {
             required property string modelData
             required property int index
@@ -170,17 +150,15 @@ GraphicsBox {
 
   function loadData(data) {
     const d = normalizePayload(data);
-    root.x = 0;
-    root.y = 0;
     if (!d) return;
-    applyState(d.state);
+    if (d.state) root.state = d.state;
   }
 
   function updateData(data) {
     if (!Array.isArray(data) || data.length === 0) return;
     const type = data[0];
     if (type === "state") {
-      applyState(data[1]);
+      root.state = data[1];
     } else if (type === "finished" || type === "assign-done") {
       if (!root.replied) {
         root.replied = true;

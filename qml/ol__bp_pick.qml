@@ -11,24 +11,15 @@ import LunarLtk.Pages.Popups
 import Fk.Components.Common
 
 // BP竞技：公共池禁用与选将（逐玩家轮流 + 两段式确认/取消 + 单步倒计时）
-// 关键：所有数组都用独立属性并初始化为 []（照官方 2v2_bp.qml）。
-// 早期版本把数组放在 state:({}) 里，组件创建瞬间 state.pool 是 undefined，
-// columns: calcCols(state.pool.length) 抛 TypeError 导致绑定崩溃 -> UI 挤成一团、
-// 按钮挤成 0 宽点不到。这里绝不让任何绑定在初始化阶段读到 undefined.length。
+// 布局完全照官方 2v2_bp.qml 范式：root.roomScene 必须显式声明，卡片用 Item 包裹并
+// scale 自适应，否则 width/height 绑定报 ReferenceError 会让整个界面坍塌、字叠一起、
+// 卡片无法点击。
 GraphicsBox {
   id: root
 
   readonly property var roomScene: Ltk.roomScene
 
-  // 原始 state 仅作留存；布局只读下面的独立属性
   property var state: ({})
-  property var pool: []
-  property var banSteps: []
-  property var pickSteps: []
-  property var banned: []
-  property var picked: ({ warm: [], cool: [] })
-  property var turns: []
-
   property int selfId: -1
   property bool replied: false
   property string selectedGeneral: ""
@@ -36,16 +27,14 @@ GraphicsBox {
   property string turnSide: ""
   property int turnSeat: 0
   property bool myTurn: false
-  property int step: 1
-  property int totalSteps: 0
-  property int pickNum: 0
   property int timeoutSec: 20
   property int remain: 20
   property string phaseText: ""
 
   movable: false
-  width: roomScene ? roomScene.width : 1280
-  height: roomScene ? roomScene.height : 720
+  // 弹窗尺寸（非全屏），照最初可显示版本；roomScene 已显式声明，绑定不会坍塌
+  width: Math.min(roomScene.width * 0.92, 1200)
+  height: Math.min(roomScene.height * 0.88, 800)
 
   title.text: Lua.tr("ol__bp_pick")
 
@@ -59,7 +48,6 @@ GraphicsBox {
     if (c <= 0) return 1;
     return Math.max(1, Math.ceil(c / calcRows(c)));
   }
-  function arr(v) { return Array.isArray(v) ? v : []; }
 
   function normalizePayload(d) {
     if (d === undefined || d === null) return null;
@@ -75,37 +63,26 @@ GraphicsBox {
   function sideName(side) {
     return side === "cool" ? Lua.tr("cool_side") : Lua.tr("warm_side");
   }
-
-  function computeTurn(st) {
-    root.turnId = Number(st.turnId ?? -1);
-    root.turnSide = String(st.turnSide ?? "");
-    root.turnSeat = Number(st.turnSeat ?? 0);
-    root.timeoutSec = Number(st.timeout ?? 20);
-    root.step = Number(st.step ?? 1);
-    root.totalSteps = Number(st.totalSteps ?? 0);
-    root.myTurn = (root.turnId > 0 && root.turnId === root.selfId && st.phase !== "done");
-    const nBan = arr(root.banSteps).length;
-    if (st.phase === "done") {
-      root.phaseText = Lua.tr("ol_bp_done");
-    } else if (root.step <= nBan) {
-      root.phaseText = Lua.tr("ol_bp_ban_turn").arg(sideName(root.turnSide));
-    } else {
-      root.phaseText = Lua.tr("ol_bp_pick_turn").arg(sideName(root.turnSide));
-    }
+  function sideShort(side) {
+    return side === "cool" ? Lua.tr("cool_short") : Lua.tr("warm_short");
   }
 
-  // 统一把服务端 state 展开到独立属性；任何缺失字段都降级为空
-  function applyState(st) {
-    if (!st || typeof st !== "object") return;
-    root.state = st;
-    root.pool = arr(st.pool);
-    root.banSteps = arr(st.banSteps);
-    root.pickSteps = arr(st.pickSteps);
-    root.banned = arr(st.banned);
-    root.picked = (st.picked && typeof st.picked === "object") ? st.picked : ({ warm: [], cool: [] });
-    root.turns = arr(st.turns);
-    root.pickNum = Number(st.pickNum ?? 0);
-    computeTurn(st);
+  function computeTurn(st) {
+    root.turnId = st.turnId ?? -1;
+    root.turnSide = st.turnSide ?? "";
+    root.turnSeat = st.turnSeat ?? 0;
+    root.timeoutSec = st.timeout ?? 20;
+    root.myTurn = (root.turnId > 0 && root.turnId === root.selfId) &&
+                  (st.phase ?? "") !== "done";
+    const totalBan = (st.banSteps ?? []).length;
+    const isBan = (st.step ?? 1) <= totalBan;
+    if ((st.phase ?? "") === "done") {
+      root.phaseText = Lua.tr("ol_bp_done");
+    } else if (isBan) {
+      root.phaseText = Lua.tr("ol_bp_ban_turn").arg(sideName(st.turnSide));
+    } else {
+      root.phaseText = Lua.tr("ol_bp_pick_turn").arg(sideName(st.turnSide));
+    }
   }
 
   // 选中/取消只在本地，不提交；确认才发请求
@@ -115,7 +92,8 @@ GraphicsBox {
   }
   function confirmSelect() {
     if (!root.myTurn || root.selectedGeneral === "") return;
-    const doing = root.step <= arr(root.banSteps).length ? "ban" : "pick";
+    const totalBan = (root.state.banSteps ?? []).length;
+    const doing = (root.state.step ?? 1) <= totalBan ? "ban" : "pick";
     countdown.stop();
     ClientInstance.notifyServer("PushRequest",
       "updatemini," + doing + "," + root.selectedGeneral + "," + root.selfId);
@@ -196,14 +174,14 @@ GraphicsBox {
         Row {
           spacing: 3
           Repeater {
-            model: root.banSteps
+            model: root.state.banSteps ?? []
             Rectangle {
               required property string modelData
               required property int index
               width: 22; height: 15; radius: 3
-              color: root.step === index + 1 ? "#D2B66B"
+              color: (root.state.step ?? 1) === index + 1 ? "#D2B66B"
                 : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
-              Text { anchors.centerIn: parent; text: sideName(modelData).slice(0, 1); color: "white"; font.pixelSize: 10 }
+              Text { anchors.centerIn: parent; text: sideShort(modelData); color: "white"; font.pixelSize: 10 }
             }
           }
         }
@@ -215,15 +193,15 @@ GraphicsBox {
         Row {
           spacing: 3
           Repeater {
-            model: root.pickSteps
+            model: root.state.pickSteps ?? []
             Rectangle {
               required property string modelData
               required property int index
-              property int absStep: arr(root.banSteps).length + index + 1
+              property int absStep: (root.state.banSteps ?? []).length + index + 1
               width: 22; height: 15; radius: 3
-              color: root.step === absStep ? "#D2B66B"
+              color: (root.state.step ?? 1) === absStep ? "#D2B66B"
                 : (modelData === "cool" ? "#3A5A7A" : "#7A5A3A")
-              Text { anchors.centerIn: parent; text: sideName(modelData).slice(0, 1); color: "white"; font.pixelSize: 10 }
+              Text { anchors.centerIn: parent; text: sideShort(modelData); color: "white"; font.pixelSize: 10 }
             }
           }
         }
@@ -234,23 +212,23 @@ GraphicsBox {
       Layout.fillWidth: true
       spacing: 10
       Text {
-        text: Lua.tr("ol_bp_banned") + "(" + arr(root.banned).length + ")"
+        text: Lua.tr("ol_bp_banned") + "(" + (root.state.banned ?? []).length + ")"
         font.pixelSize: 13
         color: "#E08A8A"
       }
       Text {
-        text: Lua.tr("ol_bp_warm_picked") + "(" + arr(root.picked.warm).length + "/" + root.pickNum + ")"
+        text: Lua.tr("ol_bp_warm_picked") + "(" + ((root.state.picked ?? {}).warm ?? []).length + "/" + (root.state.pickNum ?? 0) + ")"
         font.pixelSize: 13
         color: "#E3C97A"
       }
       Text {
-        text: Lua.tr("ol_bp_cool_picked") + "(" + arr(root.picked.cool).length + "/" + root.pickNum + ")"
+        text: Lua.tr("ol_bp_cool_picked") + "(" + ((root.state.picked ?? {}).cool ?? []).length + "/" + (root.state.pickNum ?? 0) + ")"
         font.pixelSize: 13
         color: "#7FB6E3"
       }
       Text {
         Layout.fillWidth: true
-        text: root.step + " / " + root.totalSteps
+        text: (root.state.step ?? 1) + " / " + (root.state.totalSteps ?? 0)
         font.pixelSize: 13
         color: "#A8A8A8"
         horizontalAlignment: Text.AlignRight
@@ -259,7 +237,7 @@ GraphicsBox {
 
     Text {
       Layout.fillWidth: true
-      text: (root.state.message && Number(root.state.messageTo ?? 0) === root.selfId)
+      text: root.state.message && Number(root.state.messageTo ?? 0) === root.selfId
             ? Lua.tr(root.state.message) : ""
       color: "#E08A8A"
       font.pixelSize: 13
@@ -267,7 +245,7 @@ GraphicsBox {
       visible: text !== ""
     }
 
-    // 武将网格：Item 包裹 + scale 自适应（照官方 2v2_bp.qml）
+    // 武将网格：Item 包裹 + scale 自适应（照官方 2v2_bp.qml，避免尺寸坍塌）
     Item {
       id: gridArea
       Layout.fillWidth: true
@@ -285,18 +263,17 @@ GraphicsBox {
         id: generalGrid
         anchors.fill: parent
         anchors.margins: 4
-        columns: root.calcCols(root.pool.length)
+        columns: root.calcCols((root.state.pool ?? []).length)
         columnSpacing: 0
         rowSpacing: 0
-        property int rows: root.calcRows(root.pool.length)
 
         Repeater {
-          model: root.pool
+          model: root.state.pool ?? []
           delegate: Item {
             required property string modelData
             required property int index
             width: generalGrid.width / generalGrid.columns
-            height: generalGrid.height / generalGrid.rows
+            height: generalGrid.height / root.calcRows((root.state.pool ?? []).length)
 
             GeneralCardItem {
               id: card
@@ -308,6 +285,7 @@ GraphicsBox {
               scale: Math.min(parent.width / 93, parent.height / 130)
               transformOrigin: Item.Center
 
+              // 选中高亮框（本地选中，未提交）
               Rectangle {
                 anchors.fill: parent
                 color: "transparent"
@@ -348,11 +326,10 @@ GraphicsBox {
 
   function loadData(data) {
     const d = normalizePayload(data);
-    root.x = 0;
-    root.y = 0;
+    // selfId 优先用服务端下发值（弹窗上下文 Self.id 不可靠）
     root.selfId = d && d.selfId !== undefined ? Number(d.selfId) : Number(Cpp.self.id);
     if (!d) return;
-    applyState(d.state);
+    if (d.state) { root.state = d.state; computeTurn(root.state); }
     root.restartCountdown();
   }
 
@@ -362,8 +339,9 @@ GraphicsBox {
     if (type === "state") {
       const st = data[1];
       if (!st) return;
-      applyState(st);
+      root.state = st;
       root.selectedGeneral = "";   // 每步重置选中
+      computeTurn(st);
       root.restartCountdown();
     } else if (type === "finished") {
       countdown.stop();
